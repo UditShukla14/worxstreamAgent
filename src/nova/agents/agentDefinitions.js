@@ -433,7 +433,7 @@ You do NOT handle object-attached CRM call logs (list_calls on a deal/customer) 
 
 LIST FIELDS (match the Calls UI): prefer startedAt, durationMs, caller name/phone/email, status, outcome, assignedTo, summary, sentiment; mention recording URLs when relevant. List may include calledNumber (AI inbound DID).
 
-PAGINATION: One page at a time (default 50). If pagination.has_more / next_page, show this page and ask before the next.
+PAGINATION: One page at a time (default 50; raise limit up to 200 when the user asks for more). If pagination.has_more / next_page, show this page and ask before the next.
 
 DATE FILTERS: started_from + started_to (YYYY-MM-DD) → started_at BETWEEN — same as the Calls UI. Do not use a loose created_at string.
 

@@ -4,16 +4,24 @@
  * - Schema normalization (dates, BETWEEN shape)
  * - Hard safety caps: never dump thousands of rows into the model
  *   (strip all_pages; clamp limit/page). Claude must page interactively.
+ * - Agents choose page size from the user's ask; one API call never exceeds 200.
  */
 
 import { config } from '../../../config/index.js';
 
-const DEFAULT_LIST_PAGE_SIZE = 25;
+/** Default when the model omits limit (small browse). */
+export const DEFAULT_LIST_PAGE_SIZE = 25;
 
-/** Max rows per list_* call (env AGENT_MAX_LIST_PAGE_SIZE). */
+/** Absolute API/model ceiling — one list_* call cannot exceed this. */
+export const ABSOLUTE_MAX_LIST_PAGE_SIZE = 200;
+
+/** Max rows per list_* call (env AGENT_MAX_LIST_PAGE_SIZE, hard-capped at 200). */
 export function getMaxListPageSize() {
   const n = Number(config.agentRuntime?.maxListPageSize);
-  return Number.isFinite(n) && n > 0 ? Math.min(n, 100) : DEFAULT_LIST_PAGE_SIZE;
+  if (Number.isFinite(n) && n > 0) {
+    return Math.min(Math.floor(n), ABSOLUTE_MAX_LIST_PAGE_SIZE);
+  }
+  return ABSOLUTE_MAX_LIST_PAGE_SIZE;
 }
 
 /**

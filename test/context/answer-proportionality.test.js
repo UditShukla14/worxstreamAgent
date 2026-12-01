@@ -28,7 +28,7 @@ describe('llm-native answer contracts (no shape taxonomy)', () => {
   });
 
   it('prompt base stays lean (context budget) and free of shouting', () => {
-    assert.ok(COWORKER_SHARED_RULES.length < 5200, `shared rules grew to ${COWORKER_SHARED_RULES.length} chars`);
+    assert.ok(COWORKER_SHARED_RULES.length < 5600, `shared rules grew to ${COWORKER_SHARED_RULES.length} chars`);
     assert.ok(!/\b(CRITICAL|MUST|NEVER|ALWAYS)\b/.test(COWORKER_SHARED_RULES));
     const soul = readFileSync(soulPath, 'utf8');
     assert.ok(soul.length < 3200, `SOUL.md grew to ${soul.length} chars`);

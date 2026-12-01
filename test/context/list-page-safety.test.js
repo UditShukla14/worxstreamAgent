@@ -1,5 +1,6 @@
 /**
  * Hard safety: list tools must stay page-wise (no bulk dumps into the model).
+ * Agents may raise page size for a larger ask, but one call never exceeds 200.
  */
 
 import { describe, it } from 'node:test';
@@ -11,6 +12,8 @@ const {
   normalizeListInput,
   shouldFetchAllPages,
   getMaxListPageSize,
+  ABSOLUTE_MAX_LIST_PAGE_SIZE,
+  DEFAULT_LIST_PAGE_SIZE,
 } = await import('../../src/nova/agents/policies/listPolicies.js');
 
 describe('list page-size safety', () => {
@@ -19,7 +22,8 @@ describe('list page-size safety', () => {
     assert.equal(shouldFetchAllPages({}), false);
   });
 
-  it('strips all_pages and clamps limit', () => {
+  it('strips all_pages and clamps oversize limit to getMaxListPageSize', () => {
+    const max = getMaxListPageSize();
     const out = normalizeListInput({
       all_pages: true,
       max_pages: 50,
@@ -31,15 +35,28 @@ describe('list page-size safety', () => {
     });
     assert.equal(out.all_pages, undefined);
     assert.equal(out.max_pages, undefined);
-    assert.equal(out.limit, getMaxListPageSize());
+    assert.equal(out.limit, max);
+    assert.ok(max <= ABSOLUTE_MAX_LIST_PAGE_SIZE);
     assert.equal(out.page, 2);
     assert.equal(out.filter.advance[0].db_attribute, 'created_at');
     assert.equal(out.filter.advance[0].value, '2026-01-01,2026-01-31');
   });
 
-  it('defaults to a safe page size', () => {
+  it('keeps a mid-range limit when within the max', () => {
+    const max = getMaxListPageSize();
+    const asked = Math.min(150, max);
+    const out = normalizeListInput({ limit: asked, page: 1 });
+    assert.equal(out.limit, asked);
+  });
+
+  it('defaults to a small browse page size', () => {
     const out = normalizeListInput({});
+    assert.equal(out.limit, DEFAULT_LIST_PAGE_SIZE);
     assert.ok(out.limit <= getMaxListPageSize());
-    assert.ok(out.limit >= 1);
+  });
+
+  it('hard ceiling is 200', () => {
+    assert.equal(ABSOLUTE_MAX_LIST_PAGE_SIZE, 200);
+    assert.ok(getMaxListPageSize() <= ABSOLUTE_MAX_LIST_PAGE_SIZE);
   });
 });
