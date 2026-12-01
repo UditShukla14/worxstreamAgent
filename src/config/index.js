@@ -235,11 +235,11 @@ export const config = {
     /** Safety cap to prevent infinite tool loops. */
     maxToolIterations: parseInt(process.env.AGENT_MAX_TOOL_ITERATIONS || '15', 10),
     /**
-     * Max rows per list_* page (agents may pass less). Hard-capped at 200 in
+     * Max rows per list_* page (agents may pass less). Hard-capped at 100 in
      * listPolicies — one API call cannot exceed that. Multi-page aggregation
      * (all_pages) stays disabled so tenants with thousands of rows stay safe.
      */
-    maxListPageSize: parseInt(process.env.AGENT_MAX_LIST_PAGE_SIZE || '200', 10),
+    maxListPageSize: parseInt(process.env.AGENT_MAX_LIST_PAGE_SIZE || '100', 10),
     /** @deprecated Multi-page auto-fetch removed; kept so old env vars do not crash. */
     maxAutoPages: 0,
     /** Legacy chat loop iteration cap (if used). */

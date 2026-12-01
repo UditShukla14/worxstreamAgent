@@ -44,4 +44,11 @@ describe('calls list tool API contract', () => {
     assert.ok(src.includes('bulk_update_call_sessions'));
     assert.ok(src.includes('/livekit/voice-agent/session-report/bulk-update'));
   });
+
+  it('passes list API rows through (no client-side field stripping)', () => {
+    const src = readFileSync(callsPath, 'utf8');
+    assert.ok(!src.includes('compactCallListRow'));
+    assert.ok(src.includes('JSON.stringify(result)'));
+    assert.ok(!src.includes('JSON.stringify(result, null, 2)'));
+  });
 });

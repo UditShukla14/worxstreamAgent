@@ -12,11 +12,12 @@ import { callWorxstreamAPI } from '../../services/httpClient.js';
 import { getWorxstreamContext } from '../../config/index.js';
 import { getMaxListPageSize } from '../../nova/agents/policies/listPolicies.js';
 
-/** Matches Calls list PAGE_SIZE in useCallListData.ts */
-const DEFAULT_CALLS_PAGE_SIZE = 50;
+/** Default page size for list_call_sessions (runtime max is 100). */
+const DEFAULT_CALLS_PAGE_SIZE = 100;
 
+/** Compact JSON — pretty-print roughly doubles size and trips the tool-result char cap. */
 function asText(result) {
-  return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+  return { content: [{ type: 'text', text: JSON.stringify(result) }] };
 }
 
 /**
@@ -90,6 +91,10 @@ function quickUpdatePayloadValue(dbAttribute, value) {
   return Number.isFinite(asNumber) ? asNumber : value;
 }
 
+/**
+ * Pass through the list API rows as-is (list already omits chatHistory /
+ * sessionReport / quoteLead — those are on show only). Only enrich pagination.
+ */
 function attachListPagination(result, effectivePage, effectiveLimit) {
   if (!result?.success || !result?.data || typeof result.data !== 'object') return result;
 
@@ -133,7 +138,7 @@ export function registerCallsTools() {
     {
       title: 'List Call Sessions',
       description:
-        'List voice-agent call sessions from the Calls page (/calls/list), same API as the web inbox. Returns rows with id, startedAt, durationMs, name/phone/email (or callerNumber), status, outcome, assignedTo, summary, sentiment, direction, callRecordUrl/xdriveUrl; list payload may also include calledNumber (AI inbound DID). One page at a time: default limit 50; set limit higher when the user asks for more rows (max 200 per call). Date filters: started_from/started_to → filter.advance started_at BETWEEN [from,to]. Search (≥3 chars) goes in filter.search. Status/assigned_to IDs from get_call_session_filters or get_app_filters(Calls app_id); outcome IDs from get_app_filters only. Pass app_id when known. Use pagination.has_more / next_page for more pages.',
+        'List voice-agent call sessions via /livekit/voice-agent/session-report/list (same as Calls /calls/list). Rows are already list-shaped (name, phone, email, status, outcome, assignedTo, summary, sentiment, tags, callRecordUrl, etc.) — no chatHistory/sessionReport/quoteLead (those are on get_call_session_details / show). Default/max limit 100. Date filters: started_from/started_to → filter.advance started_at BETWEEN [from,to]. Search (≥3 chars) → filter.search. Status/assigned_to from get_call_session_filters or get_app_filters; outcome from get_app_filters. Use pagination.has_more / next_page for more pages.',
       inputSchema: {
         search: z.string().optional().describe('Caller name, phone, email, etc. (≥3 chars; sent as filter.search like the Calls UI)'),
         status: z.union([z.string(), z.number()]).optional().describe('Status ID from get_call_session_filters or get_app_filters (Calls app)'),
@@ -148,7 +153,7 @@ export function registerCallsTools() {
         app_id: z.number().optional().describe('Calls app ID when known (web list sends this, often 39)'),
         with_trashed: z.boolean().optional().describe('Include soft-deleted (default: false)'),
         page: z.number().optional().describe('Page number (default: 1)'),
-        limit: z.number().optional().describe('Page size (default 50; raise when the user asks for more, max 200)'),
+        limit: z.number().optional().describe('Page size (default 100, max 100)'),
         sort: z.enum(['asc', 'desc']).optional().describe('Sort direction (default: desc)'),
         sort_by: z.string().optional().describe('Sort field (default: created_at, same as web service)'),
       },

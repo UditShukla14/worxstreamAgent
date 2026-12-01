@@ -1,6 +1,6 @@
 /**
  * Hard safety: list tools must stay page-wise (no bulk dumps into the model).
- * Agents may raise page size for a larger ask, but one call never exceeds 200.
+ * Agents may raise page size for a larger ask, but one call never exceeds 100.
  */
 
 import { describe, it } from 'node:test';
@@ -44,7 +44,7 @@ describe('list page-size safety', () => {
 
   it('keeps a mid-range limit when within the max', () => {
     const max = getMaxListPageSize();
-    const asked = Math.min(150, max);
+    const asked = Math.min(75, max);
     const out = normalizeListInput({ limit: asked, page: 1 });
     assert.equal(out.limit, asked);
   });
@@ -55,8 +55,8 @@ describe('list page-size safety', () => {
     assert.ok(out.limit <= getMaxListPageSize());
   });
 
-  it('hard ceiling is 200', () => {
-    assert.equal(ABSOLUTE_MAX_LIST_PAGE_SIZE, 200);
+  it('hard ceiling is 100', () => {
+    assert.equal(ABSOLUTE_MAX_LIST_PAGE_SIZE, 100);
     assert.ok(getMaxListPageSize() <= ABSOLUTE_MAX_LIST_PAGE_SIZE);
   });
 });
