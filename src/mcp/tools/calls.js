@@ -1,7 +1,7 @@
 /**
  * Calls tools — LiveKit voice-agent session reports (header Calls → `/calls`).
- * Source of truth: apps/web/src/services/voiceAgentSessionReportService.ts
- * + Calls UI list payload (filter.advance on started_at, value as [from, to]).
+ * Source of truth: apps/web voiceAgentSessionReportService + Calls List page
+ * (useCallListData / processFilters / quick+bulk update).
  *
  * Distinct from CRM `list_calls` (object-attached logs via /modules/get-calls).
  */
@@ -12,21 +12,32 @@ import { callWorxstreamAPI } from '../../services/httpClient.js';
 import { getWorxstreamContext } from '../../config/index.js';
 import { getMaxListPageSize } from '../../nova/agents/policies/listPolicies.js';
 
+/** Matches Calls list PAGE_SIZE in useCallListData.ts */
+const DEFAULT_CALLS_PAGE_SIZE = 50;
+
 function asText(result) {
   return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
 }
 
 /**
- * Build filter.advance for the Calls list API (same shape as the web Calls page).
- * Date range MUST use started_at + BETWEEN + string[] value — not created_at, not "from,to".
+ * Same shape as web `processFilters` for the Calls list:
+ * - search lives under filter.search (min 3 chars), not a top-level body field
+ * - date range uses started_at + BETWEEN + string[] (not created_at, not "from,to")
  */
-function buildCallsAdvanceFilter({
+function buildCallsListFilter({
+  search,
   startedFrom,
   startedTo,
   status,
   outcome,
   assignedTo,
 } = {}) {
+  const filter = {};
+  const trimmedSearch = search != null ? String(search).trim() : '';
+  if (trimmedSearch.length >= 3) {
+    filter.search = trimmedSearch;
+  }
+
   const advance = [];
 
   const from = startedFrom ? String(startedFrom).trim() : '';
@@ -65,7 +76,18 @@ function buildCallsAdvanceFilter({
     });
   }
 
-  return advance.length > 0 ? { advance } : null;
+  if (advance.length > 0) filter.advance = advance;
+  return Object.keys(filter).length > 0 ? filter : null;
+}
+
+/** Matches List.tsx quickUpdatePayloadValue */
+function quickUpdatePayloadValue(dbAttribute, value) {
+  if (dbAttribute === 'outcome') {
+    const asString = String(value).trim();
+    return /^\d+$/.test(asString) ? Number(asString) : asString;
+  }
+  const asNumber = Number(value);
+  return Number.isFinite(asNumber) ? asNumber : value;
 }
 
 function attachListPagination(result, effectivePage, effectiveLimit) {
@@ -111,24 +133,24 @@ export function registerCallsTools() {
     {
       title: 'List Call Sessions',
       description:
-        'List voice-agent call sessions (the Calls page), one page at a time (default limit 25, capped by the runtime). For "yesterday", a day or a range pass started_from and started_to (YYYY-MM-DD); they filter started_at, not created_at. Optional status, outcome and assigned_to filters take IDs returned by get_call_session_filters. Use pagination.has_more and next_page for more, and pass app_id when known (the Calls UI uses it).',
+        'List voice-agent call sessions from the Calls page (/calls/list), same API as the web inbox. Returns rows with id, startedAt, durationMs, name/phone/email (or callerNumber), status, outcome, assignedTo, summary, sentiment, direction, callRecordUrl/xdriveUrl; list payload may also include calledNumber (AI inbound DID). One page at a time (default limit 50 like the UI). Date filters: started_from/started_to → filter.advance started_at BETWEEN [from,to]. Search (≥3 chars) goes in filter.search. Status/assigned_to IDs from get_call_session_filters or get_app_filters(Calls app_id); outcome IDs from get_app_filters only. Pass app_id when known. Use pagination.has_more / next_page for more pages.',
       inputSchema: {
-        search: z.string().optional().describe('Search caller name, phone, email, etc.'),
-        status: z.union([z.string(), z.number()]).optional().describe('Status ID/code (from get_call_session_filters), e.g. 246'),
-        outcome: z.union([z.string(), z.number()]).optional().describe('Outcome ID/code (from get_call_session_filters), e.g. 252'),
-        assigned_to: z.union([z.string(), z.number()]).optional().describe('Assignee user/team-member id'),
-        started_from: z.string().optional().describe('Call start date from YYYY-MM-DD (inclusive). Prefer this over created_*.'),
+        search: z.string().optional().describe('Caller name, phone, email, etc. (≥3 chars; sent as filter.search like the Calls UI)'),
+        status: z.union([z.string(), z.number()]).optional().describe('Status ID from get_call_session_filters or get_app_filters (Calls app)'),
+        outcome: z.union([z.string(), z.number()]).optional().describe('Outcome ID from get_app_filters on the Calls app (initial-data has no outcome map)'),
+        assigned_to: z.union([z.string(), z.number()]).optional().describe('Assignee id from get_call_session_filters.assignedTo or get_app_filters'),
+        started_from: z.string().optional().describe('Call start date from YYYY-MM-DD (inclusive). Prefer over created_*.'),
         started_to: z.string().optional().describe('Call start date to YYYY-MM-DD (inclusive). For one day, set both from and to to that day.'),
         /** @deprecated Use started_from — still accepted, mapped to started_at filter */
         created_from: z.string().optional().describe('Alias for started_from (maps to started_at filter)'),
         /** @deprecated Use started_to */
         created_to: z.string().optional().describe('Alias for started_to (maps to started_at filter)'),
-        app_id: z.number().optional().describe('Calls app ID when known (web UI sends this, e.g. 39)'),
+        app_id: z.number().optional().describe('Calls app ID when known (web list sends this, often 39)'),
         with_trashed: z.boolean().optional().describe('Include soft-deleted (default: false)'),
         page: z.number().optional().describe('Page number (default: 1)'),
-        limit: z.number().optional().describe('Page size (default 25, max enforced by runtime)'),
+        limit: z.number().optional().describe('Page size (default 50 like Calls UI, max enforced by runtime)'),
         sort: z.enum(['asc', 'desc']).optional().describe('Sort direction (default: desc)'),
-        sort_by: z.string().optional().describe('Sort field (default: created_at; UI may use started_at)'),
+        sort_by: z.string().optional().describe('Sort field (default: created_at, same as web service)'),
       },
     },
     async ({
@@ -143,13 +165,13 @@ export function registerCallsTools() {
       app_id,
       with_trashed = false,
       page = 1,
-      limit = 25,
+      limit = DEFAULT_CALLS_PAGE_SIZE,
       sort = 'desc',
       sort_by = 'created_at',
     } = {}) => {
       const { companyId, userId } = getWorxstreamContext();
       const max = getMaxListPageSize();
-      const effectiveLimit = Math.min(Math.max(1, Number(limit) || 25), max);
+      const effectiveLimit = Math.min(Math.max(1, Number(limit) || DEFAULT_CALLS_PAGE_SIZE), max);
       const effectivePage = Math.max(1, Math.floor(Number(page) || 1));
 
       const from = (started_from || created_from || '').toString().trim();
@@ -164,11 +186,11 @@ export function registerCallsTools() {
         sort: sort || 'desc',
         sort_by: sort_by || 'created_at',
       };
-      if (search?.trim()) data.search = search.trim();
       if (app_id != null) data.app_id = app_id;
       if (with_trashed) data.with_trashed = true;
 
-      const filter = buildCallsAdvanceFilter({
+      const filter = buildCallsListFilter({
+        search,
         startedFrom: from,
         startedTo: to,
         status,
@@ -191,9 +213,9 @@ export function registerCallsTools() {
     {
       title: 'Get Call Session Details',
       description:
-        'Get one voice-agent call session by ID (summary, chat, recording URLs, status, assignee, sentiment, outcome).',
+        'Get one Calls-page session by ID (same as /calls/view): summary, chatHistory, recording URLs (callRecordUrl/xdriveUrl), status, assignedTo, sentiment, outcome, quoteLead, sessionReport. Use after list_call_sessions when the user needs transcript or full detail.',
       inputSchema: {
-        id: z.number().describe('Call session report ID'),
+        id: z.number().describe('Call session report ID (row id from list_call_sessions)'),
         with_trashed: z.boolean().optional().describe('Include soft-deleted (default: false)'),
       },
     },
@@ -214,7 +236,7 @@ export function registerCallsTools() {
     {
       title: 'Get Call Session Filters',
       description:
-        'Load Calls filter options: status id→label map and assignedTo list. Call this to resolve numeric status/outcome codes (e.g. 246→Completed) before presenting or updating.',
+        'Load session-report initial-data: status id→label map and assignedTo list (same endpoint the Calls app uses for quick options). Does NOT include outcome options — for outcome (and the same status/assignee dropdowns the list page uses) call get_app_filters with the Calls app_id. Resolve IDs to labels before presenting or updating.',
       inputSchema: {},
     },
     async () => {
@@ -232,11 +254,11 @@ export function registerCallsTools() {
     {
       title: 'Update Call Session Field',
       description:
-        'Quick-update one field: status, assigned_to, or outcome. Confirm with the user first. Use get_call_session_filters for valid IDs/labels.',
+        'Quick-update one field on a Calls list/detail row (same as inline Mark As / Assign / Outcome): db_attribute status | assigned_to | outcome. Confirm first. Pass numeric IDs (status/assignee always numeric; outcome numeric when the option id is numeric). Resolve labels via get_call_session_filters and/or get_app_filters.',
       inputSchema: {
         id: z.number().describe('Call session report ID'),
         db_attribute: z.enum(['status', 'assigned_to', 'outcome']).describe('Field to update'),
-        value: z.union([z.string(), z.number()]).describe('New value (status/outcome id or assignee id)'),
+        value: z.union([z.string(), z.number()]).describe('New value (status/outcome/assignee id)'),
       },
     },
     async ({ id, db_attribute, value }) => {
@@ -249,8 +271,46 @@ export function registerCallsTools() {
           user_id: userId,
           id,
           db_attribute,
-          value,
+          value: quickUpdatePayloadValue(db_attribute, value),
         },
+      }));
+    }
+  );
+
+  registerTool(
+    'bulk_update_call_sessions',
+    {
+      title: 'Bulk Update Call Sessions',
+      description:
+        'Bulk-update selected Calls list rows (same as Calls bulk action modal): set any of status, assigned_to, outcome, notes on many ids. Confirm with the user first. Resolve option IDs with get_app_filters (Calls app_id) or get_call_session_filters. Omit fields you are not changing.',
+      inputSchema: {
+        ids: z.array(z.number()).min(1).describe('Call session report IDs to update'),
+        status: z.union([z.string(), z.number()]).optional().describe('Status ID'),
+        assigned_to: z.number().optional().describe('Assignee user/team-member id'),
+        outcome: z.union([z.string(), z.number()]).optional().describe('Outcome ID'),
+        notes: z.string().optional().describe('Notes to apply to all selected calls'),
+      },
+    },
+    async ({ ids, status, assigned_to, outcome, notes }) => {
+      const { companyId, userId } = getWorxstreamContext();
+      const data = {
+        company_id: companyId,
+        user_id: userId,
+        ids,
+      };
+      if (status != null && String(status).trim() !== '') {
+        data.status = quickUpdatePayloadValue('status', status);
+      }
+      if (assigned_to != null) data.assigned_to = Number(assigned_to);
+      if (outcome != null && String(outcome).trim() !== '') {
+        data.outcome = quickUpdatePayloadValue('outcome', outcome);
+      }
+      if (notes != null && String(notes).trim() !== '') data.notes = String(notes).trim();
+
+      return asText(await callWorxstreamAPI({
+        method: 'POST',
+        endpoint: '/livekit/voice-agent/session-report/bulk-update',
+        data,
       }));
     }
   );
@@ -259,7 +319,8 @@ export function registerCallsTools() {
     'delete_call_session',
     {
       title: 'Delete Call Session',
-      description: 'Soft-delete a voice-agent call session. Confirm with the user before deleting.',
+      description:
+        'Soft-delete one Calls-page session (same as list Delete). Confirm with the user before deleting.',
       inputSchema: {
         id: z.number().describe('Call session report ID'),
       },

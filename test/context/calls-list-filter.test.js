@@ -1,5 +1,6 @@
 /**
- * Calls list tool must match the web Calls API filter shape.
+ * Calls list tool must match the web Calls API filter shape
+ * (useCallListData + processFilters + List.tsx quick/bulk update).
  */
 
 import { describe, it } from 'node:test';
@@ -25,9 +26,22 @@ describe('calls list tool API contract', () => {
     assert.ok(!src.includes('value: `${from},${to}`'));
   });
 
+  it('puts search under filter.search (min 3 chars) like processFilters', () => {
+    const src = readFileSync(callsPath, 'utf8');
+    assert.ok(src.includes('filter.search'));
+    assert.ok(src.includes('trimmedSearch.length >= 3'));
+    assert.ok(!src.includes('data.search = search'));
+  });
+
   it('supports status and outcome advance filters', () => {
     const src = readFileSync(callsPath, 'utf8');
     assert.ok(src.includes("db_attribute: 'status'"));
     assert.ok(src.includes("db_attribute: 'outcome'"));
+  });
+
+  it('exposes bulk-update like the Calls list bulk action modal', () => {
+    const src = readFileSync(callsPath, 'utf8');
+    assert.ok(src.includes('bulk_update_call_sessions'));
+    assert.ok(src.includes('/livekit/voice-agent/session-report/bulk-update'));
   });
 });

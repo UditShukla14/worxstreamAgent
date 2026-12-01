@@ -60,6 +60,7 @@ describe('agent tool domains', () => {
     assert.ok(bucketNames('crm').includes('list_calls'));
     assert.ok(bucketNames('calls').includes('list_call_sessions'));
     assert.ok(bucketNames('calls').includes('get_call_session_details'));
+    assert.ok(bucketNames('calls').includes('bulk_update_call_sessions'));
     assert.ok(bucketNames('payments').includes('list_received_payments'));
     assert.ok(bucketNames('communications').includes('send_object_email'));
     assert.ok(bucketNames('communications').includes('draft_sms'));
