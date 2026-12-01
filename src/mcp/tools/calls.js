@@ -12,8 +12,8 @@ import { callWorxstreamAPI } from '../../services/httpClient.js';
 import { getWorxstreamContext } from '../../config/index.js';
 import { getMaxListPageSize } from '../../nova/agents/policies/listPolicies.js';
 
-/** Default page size for list_call_sessions (runtime max is 100). */
-const DEFAULT_CALLS_PAGE_SIZE = 100;
+/** Default page size for list_call_sessions; the agent may pass any limit up to the runtime max (100). */
+const DEFAULT_CALLS_PAGE_SIZE = 50;
 
 /** Compact JSON — pretty-print roughly doubles size and trips the tool-result char cap. */
 function asText(result) {
@@ -132,13 +132,87 @@ function attachListPagination(result, effectivePage, effectiveLimit) {
   return { ...result, data: enriched };
 }
 
+/** Server-side report limits: pages fetched in-process, never shown to the model. */
+const REPORT_DEFAULT_PAGE_SIZE = 50;
+const REPORT_MAX_CALLS = 3000; // overall cap, independent of page size
+const REPORT_DEFAULT_ROWS = 50;
+const REPORT_MAX_ROWS = 80; // keeps the result well under the tool-result char cap
+const REPORT_SUMMARY_CHARS = 100;
+
+function bump(map, key) {
+  const k = key == null || String(key).trim() === '' ? 'unknown' : String(key).trim();
+  map[k] = (map[k] || 0) + 1;
+}
+
+function sortedCounts(map) {
+  return Object.entries(map)
+    .sort((a, b) => b[1] - a[1])
+    .map(([value, count]) => ({ value, count }));
+}
+
+/** Slim row for report output (list rows carry long summaries/tags). */
+export function compactCallRow(row) {
+  const assigned = row?.assignedTo;
+  return {
+    id: row?.id,
+    startedAt: row?.startedAt ?? row?.createdAt ?? null,
+    name: row?.name || row?.quoteLead?.name || null,
+    phone: row?.phone || row?.callerNumber || null,
+    direction: row?.direction ?? null,
+    status: row?.status ?? null,
+    outcome: row?.outcome ?? null,
+    assignedTo: assigned && typeof assigned === 'object' ? (assigned.name ?? assigned.label ?? null) : (assigned ?? null),
+    sentiment: row?.sentiment ?? null,
+    durationSec: row?.durationMs != null ? Math.round(Number(row.durationMs) / 1000) : null,
+    summary: row?.summary ? String(row.summary).replace(/\s+/g, ' ').trim().slice(0, REPORT_SUMMARY_CHARS) : null,
+  };
+}
+
+/** Aggregate every fetched row (pure; unit-tested). */
+export function summarizeCallRows(rows = []) {
+  const byStatus = {};
+  const byOutcome = {};
+  const bySentiment = {};
+  const byDirection = {};
+  const byAssignee = {};
+  const byDay = {};
+  let durationMs = 0;
+  let withDuration = 0;
+  for (const r of rows) {
+    bump(byStatus, r?.status);
+    bump(byOutcome, r?.outcome);
+    bump(bySentiment, r?.sentiment);
+    bump(byDirection, r?.direction);
+    const a = r?.assignedTo;
+    bump(byAssignee, a && typeof a === 'object' ? (a.name ?? a.label) : a);
+    const day = String(r?.startedAt ?? r?.createdAt ?? '').slice(0, 10);
+    bump(byDay, /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : 'unknown');
+    const d = Number(r?.durationMs);
+    if (r?.durationMs != null && Number.isFinite(d)) {
+      durationMs += d;
+      withDuration += 1;
+    }
+  }
+  return {
+    total_calls: rows.length,
+    total_duration_sec: Math.round(durationMs / 1000),
+    avg_duration_sec: withDuration ? Math.round(durationMs / withDuration / 1000) : null,
+    by_status: sortedCounts(byStatus),
+    by_outcome: sortedCounts(byOutcome),
+    by_sentiment: sortedCounts(bySentiment),
+    by_direction: sortedCounts(byDirection),
+    by_assignee: sortedCounts(byAssignee),
+    by_day: Object.entries(byDay).sort((a, b) => a[0].localeCompare(b[0])).map(([date, count]) => ({ date, count })),
+  };
+}
+
 export function registerCallsTools() {
   registerTool(
     'list_call_sessions',
     {
       title: 'List Call Sessions',
       description:
-        'List voice-agent call sessions via /livekit/voice-agent/session-report/list (same as Calls /calls/list). Rows are already list-shaped (name, phone, email, status, outcome, assignedTo, summary, sentiment, tags, callRecordUrl, etc.) — no chatHistory/sessionReport/quoteLead (those are on get_call_session_details / show). Default/max limit 100. Date filters: started_from/started_to → filter.advance started_at BETWEEN [from,to]. Search (≥3 chars) → filter.search. Status/assigned_to from get_call_session_filters or get_app_filters; outcome from get_app_filters. Use pagination.has_more / next_page for more pages.',
+        'List voice-agent call sessions via /livekit/voice-agent/session-report/list (same as Calls /calls/list). Rows are already list-shaped (name, phone, email, status, outcome, assignedTo, summary, sentiment, tags, callRecordUrl, etc.) — no chatHistory/sessionReport/quoteLead (those are on get_call_session_details / show). Default limit 50 — pick `limit` to fit the ask (max 100). Date filters: started_from/started_to → filter.advance started_at BETWEEN [from,to]. Search (≥3 chars) → filter.search. Status/assigned_to from get_call_session_filters or get_app_filters; outcome from get_app_filters. Use pagination.has_more / next_page for more pages.',
       inputSchema: {
         search: z.string().optional().describe('Caller name, phone, email, etc. (≥3 chars; sent as filter.search like the Calls UI)'),
         status: z.union([z.string(), z.number()]).optional().describe('Status ID from get_call_session_filters or get_app_filters (Calls app)'),
@@ -153,7 +227,7 @@ export function registerCallsTools() {
         app_id: z.number().optional().describe('Calls app ID when known (web list sends this, often 39)'),
         with_trashed: z.boolean().optional().describe('Include soft-deleted (default: false)'),
         page: z.number().optional().describe('Page number (default: 1)'),
-        limit: z.number().optional().describe('Page size (default 100, max 100)'),
+        limit: z.number().optional().describe('Page size (default 50, max 100) — choose per request'),
         sort: z.enum(['asc', 'desc']).optional().describe('Sort direction (default: desc)'),
         sort_by: z.string().optional().describe('Sort field (default: created_at, same as web service)'),
       },
@@ -210,6 +284,92 @@ export function registerCallsTools() {
         data,
       });
       return asText(attachListPagination(result, effectivePage, effectiveLimit));
+    }
+  );
+
+  registerTool(
+    'get_call_sessions_report',
+    {
+      title: 'Call Sessions Report',
+      description:
+        'COMPLETE calls report for a date range in ONE call. Use this (not list_call_sessions) whenever the user asks for a calls report, summary, totals, breakdown or "calls for the last N days/weeks/month". The server pages through every call in the range and returns totals, avg/total duration, counts by status / outcome / sentiment / direction / assignee / day, plus the most recent calls as compact rows (summary trimmed). status/outcome/assignee values are raw IDs — map to labels via get_call_session_filters / get_app_filters. Check `complete` and `total_in_range`; if complete=false, say so. Dates YYYY-MM-DD inclusive.',
+      inputSchema: {
+        started_from: z.string().describe('Range start YYYY-MM-DD (inclusive)'),
+        started_to: z.string().describe('Range end YYYY-MM-DD (inclusive)'),
+        search: z.string().optional().describe('Caller name/phone/email (≥3 chars)'),
+        status: z.union([z.string(), z.number()]).optional().describe('Status ID filter'),
+        outcome: z.union([z.string(), z.number()]).optional().describe('Outcome ID filter'),
+        assigned_to: z.union([z.string(), z.number()]).optional().describe('Assignee id filter'),
+        app_id: z.number().optional().describe('Calls app ID when known'),
+        page_size: z.number().optional().describe('Rows per internal API page (default 50, max 100). Agent choice: smaller for narrow ranges, larger (up to 100) for big ranges to use fewer requests.'),
+        rows_limit: z.number().optional().describe(`Compact recent rows to include (default ${REPORT_DEFAULT_ROWS}, max ${REPORT_MAX_ROWS}; 0 = aggregates only)`),
+      },
+    },
+    async ({ started_from, started_to, search, status, outcome, assigned_to, app_id, page_size, rows_limit }) => {
+      const { companyId, userId } = getWorxstreamContext();
+      const pageSize = Math.min(Math.max(1, Math.floor(Number(page_size)) || REPORT_DEFAULT_PAGE_SIZE), getMaxListPageSize());
+      const maxPages = Math.ceil(REPORT_MAX_CALLS / pageSize);
+      const filter = buildCallsListFilter({
+        search,
+        startedFrom: started_from,
+        startedTo: started_to,
+        status,
+        outcome,
+        assignedTo: assigned_to,
+      });
+
+      const all = [];
+      let totalInRange = null;
+      let pagesFetched = 0;
+      let lastPage = 1;
+      for (let page = 1; page <= maxPages && page <= lastPage; page += 1) {
+        const data = {
+          company_id: companyId,
+          user_id: userId,
+          pagination: true,
+          page,
+          limit: pageSize,
+          sort: 'desc',
+          sort_by: 'started_at',
+        };
+        if (app_id != null) data.app_id = app_id;
+        if (filter) data.filter = filter;
+
+        const result = await callWorxstreamAPI({
+          method: 'POST',
+          endpoint: '/livekit/voice-agent/session-report/list',
+          data,
+        });
+        if (!result?.success) {
+          if (page === 1) return asText(result);
+          break; // partial: report what we have, flagged incomplete below
+        }
+        const body = result.data;
+        const payload = body?.data && typeof body.data === 'object' ? body.data : body;
+        const rows = Array.isArray(payload?.data) ? payload.data : [];
+        all.push(...rows);
+        pagesFetched += 1;
+        const pg = payload?.pagination;
+        if (Number.isFinite(Number(pg?.total))) totalInRange = Number(pg.total);
+        if (Number.isFinite(Number(pg?.lastPage))) lastPage = Number(pg.lastPage);
+        if (rows.length === 0) break;
+      }
+
+      const wanted = Number.isFinite(Number(rows_limit)) ? Number(rows_limit) : REPORT_DEFAULT_ROWS;
+      const rowsLimit = Math.min(Math.max(0, Math.floor(wanted)), REPORT_MAX_ROWS);
+      const total = totalInRange ?? all.length;
+      return asText({
+        success: true,
+        range: { started_from, started_to },
+        complete: all.length >= total,
+        total_in_range: total,
+        fetched: all.length,
+        page_size: pageSize,
+        pages_fetched: pagesFetched,
+        summary: summarizeCallRows(all),
+        recent_calls: all.slice(0, rowsLimit).map(compactCallRow),
+        recent_calls_shown: Math.min(rowsLimit, all.length),
+      });
     }
   );
 
