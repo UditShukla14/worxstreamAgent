@@ -132,6 +132,27 @@ function attachListPagination(result, effectivePage, effectiveLimit) {
   return { ...result, data: enriched };
 }
 
+/** callWorxstreamAPI result → FilterConfig[] (axios body { success, data: [...] }). */
+function appFilterList(apiData) {
+  const d = apiData?.data ?? apiData;
+  return Array.isArray(d) ? d : [];
+}
+
+/** Same option → label mapping as web List.tsx filterSelectOptions (keyed by option id). */
+export function filterOptionLabels(filter) {
+  const out = {};
+  const opts = filter?.options;
+  if (Array.isArray(opts)) {
+    for (const o of opts) {
+      const label = o?.label || o?.title || o?.name || o?.email;
+      if (o?.id != null && label) out[String(o.id)] = String(label);
+    }
+  } else if (opts && typeof opts === 'object') {
+    for (const [k, v] of Object.entries(opts)) out[k] = String(v);
+  }
+  return out;
+}
+
 /** Server-side report limits: pages fetched in-process, never shown to the model. */
 const REPORT_DEFAULT_PAGE_SIZE = 50;
 const REPORT_MAX_CALLS = 3000; // overall cap, independent of page size
@@ -292,7 +313,7 @@ export function registerCallsTools() {
     {
       title: 'Call Sessions Report',
       description:
-        'COMPLETE calls report for a date range in ONE call. Use this (not list_call_sessions) whenever the user asks for a calls report, summary, totals, breakdown or "calls for the last N days/weeks/month". The server pages through every call in the range and returns totals, avg/total duration, counts by status / outcome / sentiment / direction / assignee / day, plus the most recent calls as compact rows (summary trimmed). status/outcome/assignee values are raw IDs — map to labels via get_call_session_filters / get_app_filters. Check `complete` and `total_in_range`; if complete=false, say so. Dates YYYY-MM-DD inclusive.',
+        'COMPLETE calls report for a date range in ONE call. Use this (not list_call_sessions) whenever the user asks for a calls report, summary, totals, breakdown or "calls for the last N days/weeks/month". The server pages through every call in the range and returns totals, avg/total duration, counts by status / outcome / sentiment / direction / assignee / day, plus the most recent calls as compact rows (summary trimmed). Pass app_id (Calls app; get_all_apps if unknown) and by_status/by_outcome come back with labels from the same app-filters API the Calls page uses; otherwise values are raw IDs — resolve them with get_app_filters. Check `complete` and `total_in_range`; if complete=false, say so. Dates YYYY-MM-DD inclusive.',
       inputSchema: {
         started_from: z.string().describe('Range start YYYY-MM-DD (inclusive)'),
         started_to: z.string().describe('Range end YYYY-MM-DD (inclusive)'),
@@ -300,7 +321,7 @@ export function registerCallsTools() {
         status: z.union([z.string(), z.number()]).optional().describe('Status ID filter'),
         outcome: z.union([z.string(), z.number()]).optional().describe('Outcome ID filter'),
         assigned_to: z.union([z.string(), z.number()]).optional().describe('Assignee id filter'),
-        app_id: z.number().optional().describe('Calls app ID when known'),
+        app_id: z.number().optional().describe('Calls app ID — send it to get status/outcome labels (and filter like the web list)'),
         page_size: z.number().optional().describe('Rows per internal API page (default 50, max 100). Agent choice: smaller for narrow ranges, larger (up to 100) for big ranges to use fewer requests.'),
         rows_limit: z.number().optional().describe(`Compact recent rows to include (default ${REPORT_DEFAULT_ROWS}, max ${REPORT_MAX_ROWS}; 0 = aggregates only)`),
       },
@@ -330,7 +351,7 @@ export function registerCallsTools() {
           page,
           limit: pageSize,
           sort: 'desc',
-          sort_by: 'started_at',
+          sort_by: 'created_at', // same default as the web getCallsList service
         };
         if (app_id != null) data.app_id = app_id;
         if (filter) data.filter = filter;
@@ -355,6 +376,23 @@ export function registerCallsTools() {
         if (rows.length === 0) break;
       }
 
+      // Labels from the same app-filters API the web Calls list uses (needs app_id).
+      const summary = summarizeCallRows(all);
+      if (app_id != null) {
+        const af = await callWorxstreamAPI({
+          method: 'GET',
+          endpoint: '/master/config/app-filters-for-list',
+          data: { company_id: companyId, user_id: userId, app_id },
+        });
+        const filters = af?.success ? appFilterList(af.data) : [];
+        const withLabels = (list, ...attrs) => {
+          const map = filterOptionLabels(filters.find((f) => attrs.includes(f?.dbAttribute)));
+          return list.map((x) => (map[x.value] ? { ...x, label: map[x.value] } : x));
+        };
+        summary.by_status = withLabels(summary.by_status, 'status');
+        summary.by_outcome = withLabels(summary.by_outcome, 'outcome', 'call_outcome');
+      }
+
       const wanted = Number.isFinite(Number(rows_limit)) ? Number(rows_limit) : REPORT_DEFAULT_ROWS;
       const rowsLimit = Math.min(Math.max(0, Math.floor(wanted)), REPORT_MAX_ROWS);
       const total = totalInRange ?? all.length;
@@ -366,7 +404,7 @@ export function registerCallsTools() {
         fetched: all.length,
         page_size: pageSize,
         pages_fetched: pagesFetched,
-        summary: summarizeCallRows(all),
+        summary,
         recent_calls: all.slice(0, rowsLimit).map(compactCallRow),
         recent_calls_shown: Math.min(rowsLimit, all.length),
       });

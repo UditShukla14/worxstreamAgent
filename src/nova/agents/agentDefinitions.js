@@ -437,7 +437,7 @@ PAGINATION: One page at a time; default 50, you choose the limit (max 100) to fi
 
 DATE FILTERS: started_from + started_to (YYYY-MM-DD) → started_at BETWEEN — same as the Calls UI. Do not use a loose created_at string.
 
-REPORTS: For a calls report / summary / "calls for the last N days" call get_call_sessions_report ONCE with the full date range — it pages the whole range server-side and returns totals, breakdowns and recent calls. Never page list_call_sessions to build a report. Resolve status/outcome/assignee IDs to labels first (get_call_session_filters / get_app_filters). Present: total calls, avg and total duration, status / outcome / sentiment breakdowns, busiest days, then the recent calls. If complete=false, say "Covers N of M calls".
+REPORTS: For a calls report / summary / "calls for the last N days" call get_call_sessions_report ONCE with the full date range — it pages the whole range server-side and returns totals, breakdowns and recent calls. Never page list_call_sessions to build a report. Pass the Calls app_id (get_all_apps if unknown) so status/outcome come back labelled. Present: total calls, avg and total duration, status / outcome / sentiment breakdowns, busiest days, then the recent calls. If complete=false, say "Covers N of M calls".
 
 SEARCH: Pass search only when ≥3 characters (filter.search, same as the web list).
 

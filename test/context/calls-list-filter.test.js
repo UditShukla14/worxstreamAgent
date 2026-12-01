@@ -81,3 +81,12 @@ describe('calls report tool', () => {
     assert.ok(defs.includes('get_call_sessions_report ONCE'));
   });
 });
+
+describe('app-filter labels', () => {
+  it('maps option ids to labels like web filterSelectOptions', async () => {
+    const { filterOptionLabels } = await import('../../src/mcp/tools/calls.js');
+    assert.deepEqual(filterOptionLabels({ options: [{ id: 2, label: 'Open' }, { id: 3, name: 'Done' }] }), { 2: 'Open', 3: 'Done' });
+    assert.deepEqual(filterOptionLabels({ options: { 1: 'Won' } }), { 1: 'Won' });
+    assert.deepEqual(filterOptionLabels(undefined), {});
+  });
+});
