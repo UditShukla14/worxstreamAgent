@@ -24,6 +24,7 @@ import {
 } from './contextBuilder.js';
 import { findingKey, parseGovernanceFindings, runStatusFromSteps } from './parseVerdict.js';
 import { hydrateSharedContext } from './hydrate.js';
+import { generateEstimateTags, shouldTagEvent } from './estimateTags.js';
 import { runWithRequestContext } from '../../request/requestContext.js';
 import {
   mergeStructuredOverLlm,
@@ -668,6 +669,10 @@ export async function runPipeline(event) {
     if (alertId) alerts.push(alertId);
   }
 
+  const tagging = shouldTagEvent(eventType) && !stopRequested(runId)
+    ? await generateEstimateTags({ companyId, userId: event.user_id != null ? String(event.user_id) : '', payload: workingPayload })
+    : null;
+
   if (stopRequested(runId)) {
     await markRemainingSkipped(runId, 'Pipeline stop was requested.');
   }
@@ -682,7 +687,12 @@ export async function runPipeline(event) {
   const target = fresh || runDoc;
   const steps = target.steps || [];
   target.total_duration_ms = totalDurationMs;
-  target.total_tokens = steps.reduce((sum, step) => sum + (step.tokens || 0), 0);
+  target.total_tokens = steps.reduce((sum, step) => sum + (step.tokens || 0), 0) + (tagging?.tokens || 0);
+  if (tagging) {
+    target.tags = tagging.tags;
+    target.tag_status = tagging.status;
+    target.tag_note = tagging.note;
+  }
   if (wasStopped || target.status === 'stopped') {
     target.status = 'stopped';
   } else {

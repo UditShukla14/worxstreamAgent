@@ -95,6 +95,10 @@ function runToApi(doc) {
     status: doc.status || 'error',
     totalDurationMs: doc.total_duration_ms || 0,
     totalTokens: doc.total_tokens || 0,
+    tags: [...(doc.tags || [])],
+    tagStatus: doc.tag_status || '',
+    tagNote: doc.tag_note || '',
+    estimateTags: Array.isArray(doc.payload?.tags) ? doc.payload.tags.map(String) : [],
     timestamp: (doc.timestamp || doc.created_at || new Date()).toISOString(),
   };
 }
