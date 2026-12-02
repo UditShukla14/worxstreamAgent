@@ -231,7 +231,7 @@ export const config = {
   },
   agentRuntime: {
     /** Max chars of one tool result sent back to the model (full result is kept for UI widgets). */
-    toolResultMaxChars: parseInt(process.env.AGENT_TOOL_RESULT_MAX_CHARS || '30000', 10),
+    toolResultMaxChars: parseInt(process.env.AGENT_TOOL_RESULT_MAX_CHARS || '100000', 10),
     /** Safety cap to prevent infinite tool loops. */
     maxToolIterations: parseInt(process.env.AGENT_MAX_TOOL_ITERATIONS || '15', 10),
     /**
