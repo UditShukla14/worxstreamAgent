@@ -4,7 +4,7 @@ import {
   computeFlowNextRunAt,
   describeScheduleCadence,
   parseLocalTime,
-} from '../src/governance/schedules/flowEngine.js';
+} from '../src/nova/schedules/flowEngine.js';
 import { sanitizeTimezone } from '../src/request/requestContext.js';
 
 const base = { cadence_type: 'interval', interval_days: 1, timezone: 'America/New_York', run_at_local_time: '19:00' };

@@ -3,7 +3,7 @@
  * The schedule stores cadence and delivery metadata; Nova plans and selects tools at fire time.
  */
 
-import { runCoworkerTurn } from '../../nova/agents/coworkerPipeline.js';
+import { runCoworkerTurn } from '../agents/coworkerPipeline.js';
 
 /**
  * True when this schedule should invoke Nova on each tick.

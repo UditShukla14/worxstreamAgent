@@ -20,7 +20,7 @@ import mongoose from 'mongoose';
 import { connectDB, disconnectDB } from '../db/connection.js';
 import { resolveMarkupRate } from '../analytics/novaWallet.js';
 import { resolveAppMarkup } from '../apps/appWallet.js';
-import { appForAgentKey } from '../apps/registry.js';
+import { APP_KEYS, appForAgentKey } from '../apps/registry.js';
 
 const arg = (name) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1];
 const APPLY = process.argv.includes('--apply');
@@ -49,13 +49,13 @@ async function backfill(collection, label, { withRate, dateField }) {
   const perCompany = [];
   for (const companyId of companies) {
     const keys = await collection.distinct('agent_key', { ...base, company_id: companyId });
-    const byApp = { nova: [], raven: [] };
+    const byApp = Object.fromEntries(APP_KEYS.map((key) => [key, []]));
     for (const k of keys) byApp[appForAgentKey(k)].push(k);
-    for (const app of ['nova', 'raven']) {
+    for (const app of APP_KEYS) {
       if (!byApp[app].length) continue;
       const rate = app === 'nova' ? await resolveMarkupRate(companyId) : await resolveAppMarkup(companyId, app);
       // '' (no agent) and missing agent keys are Nova.
-      const agentFilter = app === 'nova' ? { $or: [{ agent_key: { $in: byApp.nova } }, { agent_key: { $exists: false } }] } : { agent_key: { $in: byApp.raven } };
+      const agentFilter = app === 'nova' ? { $or: [{ agent_key: { $in: byApp.nova } }, { agent_key: { $exists: false } }] } : { agent_key: { $in: byApp[app] } };
       const filter = { ...base, company_id: companyId, ...agentFilter };
       const [sum] = await collection.aggregate([{ $match: filter }, { $group: { _id: null, n: { $sum: 1 }, cost: { $sum: costMicros } } }]).toArray();
       if (!sum) continue;

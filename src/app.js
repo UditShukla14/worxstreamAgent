@@ -14,7 +14,7 @@ import { getAvailableTools } from './mcp/server.js';
 import { connectDB } from './db/connection.js';
 import { initializeAgents, getAgentKeys } from './nova/agents/index.js';
 import { initializeGovernanceAgents, getGovernanceAgentKeys, reconcileOrphanedRuns } from './governance/index.js';
-import { startScheduleScheduler } from './governance/schedules/scheduler.js';
+import { startScheduleScheduler } from './nova/schedules/scheduler.js';
 import { startModelLimitsRefresh } from './llm/modelLimits.js';
 import { migrateWalletMicros } from './analytics/novaWallet.js';
 

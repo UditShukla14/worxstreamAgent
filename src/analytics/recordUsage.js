@@ -73,7 +73,7 @@ export async function recordUsage(meta = {}, usage = null, model, responseModel 
     const date = utcDateKey(now);
     const modelId = String(model || meta.model || config.anthropic.model);
 
-    // Each AI app is paid for from its own wallet and has its own markup (Nova: the Nova wallet; Raven: the Raven wallet).
+    // Each AI app is paid for from its own wallet and has its own markup (Nova: the Nova wallet; the others: their app wallet).
     const app = appForAgentKey(agentKey);
     const markupRate = unattributed ? 0 : app === 'nova' ? await resolveMarkupRate(companyId) : await resolveAppMarkup(companyId, app);
     const cost = computeEventCost({ model: modelId, responseModel, usage, markupRate });
@@ -98,6 +98,7 @@ export async function recordUsage(meta = {}, usage = null, model, responseModel 
       markup_rate: cost.markupRate,
       billable_usd: cost.billableUsd,
       partial: extra.partial === true,
+      wallet_app: app,
       unattributed,
       ...billed,
       cost_usd: cost.providerCostUsd,

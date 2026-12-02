@@ -1,6 +1,9 @@
 import { useMemo, useState } from 'react';
 import { Range, Row, compact, downloadCsv, go, int, pct, pct100, usd, useApi } from '../lib';
-import { AppScope, Card, DataTable, ErrorBox, walletBadge } from '../components/ui';
+import { APP_KEYS, APP_NAMES, AppKey, AppScope, Card, DataTable, ErrorBox, walletBadge } from '../components/ui';
+
+const WALLET_APPS = APP_KEYS.filter((k) => k !== 'nova');
+const revenue = (r: Row, app: AppKey): number => r.by_app?.find((a: Row) => a.app === app)?.billable_usd ?? 0;
 
 export default function Companies({ range, app = '' }: { range: Range; app?: AppScope }) {
   const { data, error, loading } = useApi<Row>('/analytics/directory', { ...range, app });
@@ -13,7 +16,7 @@ export default function Companies({ range, app = '' }: { range: Range; app?: App
     const needle = q.trim().toLowerCase();
     return list.filter((c) => {
       if (activeOnly && !c.call_count) return false;
-      if (wallet && ![c.wallet?.status || 'none', c.raven_wallet?.status || 'none'].includes(wallet)) return false;
+      if (wallet && ![c.wallet?.status || 'none', ...WALLET_APPS.map((k) => c[`${k}_wallet`]?.status || 'none')].includes(wallet)) return false;
       if (needle && !`${c.company_id} ${c.display_name}`.toLowerCase().includes(needle)) return false;
       return true;
     });
@@ -40,9 +43,9 @@ export default function Companies({ range, app = '' }: { range: Range; app?: App
           <div className="seg"><button className={activeOnly ? 'on' : ''} onClick={() => setActiveOnly(true)}>Active in range</button><button className={!activeOnly ? 'on' : ''} onClick={() => setActiveOnly(false)}>All companies</button></div>
         </label>
         <span className="grow" style={{ flex: 1 }} />
-        <button className="btn" onClick={() => downloadCsv(`companies_${range.from}_${range.to}.csv`, rows.map((r) => ({ ...r, wallet_status: r.wallet?.status || '', wallet_remaining_usd: r.wallet?.remaining_usd ?? '', nova_revenue_usd: r.by_app?.[0]?.billable_usd ?? 0, raven_revenue_usd: r.by_app?.[1]?.billable_usd ?? 0 })), [
+        <button className="btn" onClick={() => downloadCsv(`companies_${range.from}_${range.to}.csv`, rows.map((r) => ({ ...r, wallet_status: r.wallet?.status || '', wallet_remaining_usd: r.wallet?.remaining_usd ?? '', ...Object.fromEntries(APP_KEYS.map((k) => [`${k}_revenue_usd`, revenue(r, k)])) })), [
           { key: 'company_id', label: 'company_id' }, { key: 'display_name', label: 'name' }, { key: 'users', label: 'employees' }, { key: 'turns', label: 'turns' }, { key: 'call_count', label: 'calls' },
-          { key: 'billable_usd', label: 'revenue_usd' }, { key: 'nova_revenue_usd', label: 'nova_revenue_usd' }, { key: 'raven_revenue_usd', label: 'raven_revenue_usd' }, { key: 'cost_usd', label: 'cost_usd' }, { key: 'margin_usd', label: 'margin_usd' }, { key: 'wallet_status', label: 'wallet_status' }, { key: 'wallet_remaining_usd', label: 'wallet_remaining_usd' }, { key: 'last_active', label: 'last_active' },
+          { key: 'billable_usd', label: 'revenue_usd' }, ...APP_KEYS.map((k) => ({ key: `${k}_revenue_usd`, label: `${k}_revenue_usd` })), { key: 'cost_usd', label: 'cost_usd' }, { key: 'margin_usd', label: 'margin_usd' }, { key: 'wallet_status', label: 'wallet_status' }, { key: 'wallet_remaining_usd', label: 'wallet_remaining_usd' }, { key: 'last_active', label: 'last_active' },
         ])}>Export CSV</button>
       </div>
 
@@ -55,13 +58,12 @@ export default function Companies({ range, app = '' }: { range: Range; app?: App
           cols={[
             { key: 'company_id', label: 'Company', sortValue: (r) => r.display_name || r.company_id, render: (r) => (<div>{r.display_name ? <b>{r.display_name}</b> : null}<div className="id muted">{r.company_id}</div></div>) },
             { key: 'wallet', label: 'Nova wallet', sortValue: (r) => r.wallet?.remaining_usd ?? Infinity, render: (r) => (<div className="row" style={{ gap: 6 }}>{walletBadge(r.wallet?.status)}{r.wallet?.enforced ? <span className="muted num">{usd(r.wallet.remaining_usd)}</span> : null}</div>) },
-            { key: 'raven_wallet', label: 'Raven wallet', sortValue: (r) => r.raven_wallet?.remaining_usd ?? Infinity, render: (r) => (r.raven_wallet ? <div className="row" style={{ gap: 6 }}>{walletBadge(r.raven_wallet.status)}{r.raven_wallet.enforced ? <span className="muted num">{usd(r.raven_wallet.remaining_usd)}</span> : null}</div> : <span className="muted">none</span>) },
+            ...WALLET_APPS.map((k) => ({ key: `${k}_wallet`, label: `${APP_NAMES[k]} wallet`, sortValue: (r: Row) => r[`${k}_wallet`]?.remaining_usd ?? Infinity, render: (r: Row) => { const w = r[`${k}_wallet`]; return w ? <div className="row" style={{ gap: 6 }}>{walletBadge(w.status)}{w.enforced ? <span className="muted num">{usd(w.remaining_usd)}</span> : null}</div> : <span className="muted">none</span>; } })),
             { key: 'users', label: 'Employees', align: 'r', render: (r) => int(r.users) },
             { key: 'turns', label: 'Turns', align: 'r', render: (r) => int(r.turns) },
             { key: 'call_count', label: 'Calls', align: 'r', render: (r) => compact(r.call_count) },
             { key: 'billable_usd', label: 'Revenue', align: 'r', render: (r) => usd(r.billable_usd) },
-            { key: 'nova_revenue', label: 'Nova', align: 'r', sortValue: (r) => r.by_app?.[0]?.billable_usd ?? 0, render: (r) => usd(r.by_app?.[0]?.billable_usd) },
-            { key: 'raven_revenue', label: 'Raven', align: 'r', sortValue: (r) => r.by_app?.[1]?.billable_usd ?? 0, render: (r) => usd(r.by_app?.[1]?.billable_usd) },
+            ...APP_KEYS.map((k) => ({ key: `${k}_revenue`, label: APP_NAMES[k], align: 'r' as const, sortValue: (r: Row) => revenue(r, k), render: (r: Row) => usd(revenue(r, k)) })),
             { key: 'cost_usd', label: 'Cost', align: 'r', render: (r) => usd(r.cost_usd) },
             { key: 'margin_pct', label: 'Margin', align: 'r', render: (r) => (r.billable_usd ? pct100(r.margin_pct) : '–') },
             { key: 'cache_hit_rate', label: 'Cache hit', align: 'r', render: (r) => (r.call_count ? pct(r.cache_hit_rate, 0) : '–') },

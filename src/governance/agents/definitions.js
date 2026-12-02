@@ -20,7 +20,7 @@ Reply with ONLY a JSON object. No markdown fences, no prose outside JSON.
       "verdict": "pass" | "flag" | "error",
       "severity": "critical" | "warning" | "info" | null,
       "message": "Short one-line finding (used as an alert title when flagged)",
-      "detail": "2-4 sentence explanation of what you checked and what you found",
+      "detail": "pass: one short sentence naming the value you compared. flag or error: 2-4 sentences on what you checked and found",
       "policyViolated": "Exact catalog item name that was violated, or null",
       "suggestedAction": "Concrete next step for the business, or null if pass",
       "relatedEntity": "Human label such as Estimate #1001 or Customer #2001"
@@ -36,6 +36,7 @@ Rules:
 - Draft policies and inactive rules are omitted from the live catalog — do not apply them even if you recall their names.
 - If the live catalog is empty or missing, return {"verdict":"pass","findings":[]}. Do not substitute "standard" checks.
 - There are no built-in numeric fallbacks (no 20% margin, no stock < 5, no overdue counts) unless an item in THIS run's live catalog states them.
+- Keep pass rows short: use null for severity, policyViolated and suggestedAction.
 - Overall verdict: "error" if any finding is error, else "flag" if any finding is flag, else "pass".
 - "pass" = that check completed and was not violated.
 - "flag" = that catalog item was violated or a risk it defines was found.
@@ -56,9 +57,6 @@ export const GOVERNANCE_AGENT_DEFINITIONS = {
       'get_invoice_details',
       'get_product_details',
       'get_customer_details',
-      'get_estimate_line_items',
-      'list_products',
-      'list_estimates',
       'list_invoices',
     ],
     systemPrompt: `You are Aegis, the governance agent for Worxstream Control Tower.
@@ -71,7 +69,6 @@ BEFORE YOU EVALUATE (mandatory):
 2. That catalog — names plus the policy content / rule when-then text in this message — is the only source of checks for this run.
 3. Ignore anything you remember from prior runs, seed examples, training data, or retrieved chunks that is not listed in this catalog.
 4. If the live catalog is empty or missing, return {"verdict":"pass","findings":[]} and stop. Do not invent substitutes.
-5. get_relevant_policies returns this same persistent catalog. Call it only if you must refresh; it does not add extra policies. Never treat a retrieval miss as permission to invent a default check.
 
 THEN:
 1. Read the event payload JSON — all financial and line-item values come from here, unchanged.

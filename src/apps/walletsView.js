@@ -1,15 +1,16 @@
 import { listWallets as listNovaWallets } from '../analytics/novaWallet.js';
-import { listRavenWalletRows } from './appWallet.js';
+import { listAppWalletRows } from './appWallet.js';
+import { WALLET_APPS } from './registry.js';
 
 /**
- * Wallets of the AI apps in one list, each row tagged with its `app`. Nova rows come from the Nova wallet, Raven rows from
- * the Raven app wallet; a company with both appears twice, because each app is paid for from its own balance.
- * @param {'nova'|'raven'|''} [app] limit to one app; empty = both
+ * Wallets of the AI apps in one list, each row tagged with its `app`. A company with several apps appears once per app,
+ * because each app is paid for from its own balance.
+ * @param {string} [app] limit to one app; empty = all
  */
 export async function listAllWallets(app = '') {
-  const [nova, raven] = await Promise.all([
-    app === 'raven' ? [] : listNovaWallets(),
-    app === 'nova' ? [] : listRavenWalletRows(),
+  const [nova, ...others] = await Promise.all([
+    app && app !== 'nova' ? [] : listNovaWallets(),
+    ...WALLET_APPS.map((key) => (app && app !== key ? [] : listAppWalletRows(key))),
   ]);
-  return [...nova.map((w) => ({ app: 'nova', ...w })), ...raven];
+  return [...nova.map((w) => ({ app: 'nova', ...w })), ...others.flat()];
 }

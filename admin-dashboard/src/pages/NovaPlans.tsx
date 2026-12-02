@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Row, api, usd, useApi } from '../lib';
-import { Badge, Card, DataTable, ErrorBox, Modal } from '../components/ui';
+import { Badge, Card, DataTable, ErrorBox, Modal, APP_KEYS, AppKey } from '../components/ui';
 
 type Tier = { min_usd: number; margin_rate: number };
 
@@ -8,6 +8,7 @@ type Tier = { min_usd: number; margin_rate: number };
 const APP_CFG = {
   nova: { name: 'Nova', plans: '/analytics/nova-plans', pricing: '/analytics/nova-pricing', env: 'NOVA_MARKUP_RATE', unit: 'request', unitPlural: 'requests', samples: [20, 50, 250, 500, 1000, 5000], desc: 'What companies can buy for the Nova app, separate from the Worxstream app subscription plans.' },
   raven: { name: 'Raven', plans: '/analytics/apps/raven/plans', pricing: '/analytics/apps/raven/pricing', env: 'RAVEN_MARKUP_RATE (or NOVA_MARKUP_RATE)', unit: 'mail analysis', unitPlural: 'mails analysed', samples: [5, 20, 100, 500, 1000, 2000], desc: 'What companies can buy for Raven, the mail agent. Raven has its own wallet, so this credit is separate from Nova credit.' },
+  governance: { name: 'Control Tower', plans: '/analytics/apps/governance/plans', pricing: '/analytics/apps/governance/pricing', env: 'GOVERNANCE_MARKUP_RATE (or NOVA_MARKUP_RATE)', unit: 'event check', unitPlural: 'event checks', samples: [5, 20, 100, 500, 1000, 2000], desc: 'What companies can buy for Control Tower, the governance agents. It has its own wallet, so this credit is separate from Nova credit.' },
 } as const;
 type Cfg = (typeof APP_CFG)[keyof typeof APP_CFG];
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -24,12 +25,12 @@ function quote(price: number, tiers: Tier[], markup: number) {
 
 /** Credit plans and pricing for each AI app: pick the app, then the same editor. */
 export default function NovaPlans() {
-  const [app, setApp] = useState<'nova' | 'raven'>('nova');
+  const [app, setApp] = useState<AppKey>('nova');
   return (
     <div className="stack">
       <div className="row">
         <div className="seg" role="group" aria-label="AI app">
-          {(['nova', 'raven'] as const).map((a) => (<button key={a} className={app === a ? 'on' : ''} onClick={() => setApp(a)}>{APP_CFG[a].name}</button>))}
+          {APP_KEYS.map((a) => (<button key={a} className={app === a ? 'on' : ''} onClick={() => setApp(a)}>{APP_CFG[a].name}</button>))}
         </div>
       </div>
       <AppPlans key={app} cfg={APP_CFG[app]} />

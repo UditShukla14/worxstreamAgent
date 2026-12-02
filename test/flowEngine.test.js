@@ -14,12 +14,12 @@ import {
   resolvePeriodWindows,
   unwrapInvoiceReportEnvelope,
   SUPPORTED_FLOW_TYPES,
-} from '../src/governance/schedules/flowEngine.js';
+} from '../src/nova/schedules/flowEngine.js';
 import {
   buildScheduledAgentMessage,
   chatReplyForChannel,
   isNovaScheduleFlow,
-} from '../src/governance/schedules/novaEngine.js';
+} from '../src/nova/schedules/novaEngine.js';
 
 describe('scheduled_message flow', () => {
   it('supports scheduled_message and legacy sales_email_briefing alias', () => {

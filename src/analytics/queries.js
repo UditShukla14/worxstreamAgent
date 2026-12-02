@@ -48,6 +48,28 @@ function sumRows(rows) {
   return totals;
 }
 
+const SUMMED = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'total_tokens', 'cost_usd', 'billable_usd', 'call_count'];
+
+/**
+ * All-agent rollup rows minus some agents' rows of the same day, user and model. Rows with no calls left are dropped.
+ * @param {object[]} rows rows with agent_key ''
+ * @param {object[]} excluded rows of the agents to take out
+ */
+export function subtractRows(rows, excluded) {
+  const key = (r) => `${r.date}|${r.user_id || ''}|${r.model || ''}`;
+  const out = new Map(excluded.length ? rows.map((r) => [key(r), { ...r, billable_usd: r.billable_usd ?? r.cost_usd ?? 0 }]) : []);
+  if (!excluded.length) return rows;
+  for (const e of excluded) {
+    const row = out.get(key(e));
+    if (!row) continue;
+    for (const f of SUMMED) {
+      const taken = f === 'billable_usd' ? (e.billable_usd ?? e.cost_usd ?? 0) : (e[f] || 0);
+      row[f] = Number(Math.max(0, (row[f] || 0) - taken).toFixed(6));
+    }
+  }
+  return [...out.values()].filter((r) => r.call_count > 0);
+}
+
 function mapBreakdown(rows, keyField) {
   const byKey = new Map();
   for (const r of rows) {
@@ -126,7 +148,7 @@ export async function listCompanies({ from, to } = {}) {
 /**
  * Company totals + per-user + per-agent + per-model (+ optional daily series).
  */
-export async function getCompanyUsage(companyId, { from, to, groupBy } = {}) {
+export async function getCompanyUsage(companyId, { from, to, groupBy, excludeAgents = [] } = {}) {
   const range = parseDateRange(from, to);
   const cid = String(companyId);
   const dateMatch = {
@@ -134,7 +156,7 @@ export async function getCompanyUsage(companyId, { from, to, groupBy } = {}) {
     date: { $gte: range.from, $lte: range.to },
   };
 
-  const [companyRows, userRows, agentRows, modelRows] = await Promise.all([
+  const [allCompanyRows, allUserRows, allAgentRows, allModelRows, excludedRows] = await Promise.all([
     LlmUsageDaily.find({ ...dateMatch, user_id: '', agent_key: '', model: '' })
       .sort({ date: 1 })
       .lean(),
@@ -156,7 +178,13 @@ export async function getCompanyUsage(companyId, { from, to, groupBy } = {}) {
       agent_key: '',
       model: { $ne: '' },
     }).lean(),
+    excludeAgents.length ? LlmUsageDaily.find({ ...dateMatch, agent_key: { $in: [...excludeAgents] } }).lean() : [],
   ]);
+  const taken = (hasUser, hasModel) => excludedRows.filter((r) => Boolean(r.user_id) === hasUser && Boolean(r.model) === hasModel);
+  const companyRows = subtractRows(allCompanyRows, taken(false, false));
+  const userRows = subtractRows(allUserRows, taken(true, false));
+  const modelRows = subtractRows(allModelRows, taken(false, true));
+  const agentRows = allAgentRows.filter((r) => !excludeAgents.includes(r.agent_key));
 
   const byUser = new Map();
   for (const r of userRows) {
@@ -205,7 +233,7 @@ export async function getCompanyUsage(companyId, { from, to, groupBy } = {}) {
 /**
  * User totals + daily + agents + models for one company user.
  */
-export async function getUserUsage(companyId, userId, { from, to } = {}) {
+export async function getUserUsage(companyId, userId, { from, to, excludeAgents = [] } = {}) {
   const range = parseDateRange(from, to);
   const cid = String(companyId);
   const uid = String(userId);
@@ -215,7 +243,7 @@ export async function getUserUsage(companyId, userId, { from, to } = {}) {
     date: { $gte: range.from, $lte: range.to },
   };
 
-  const [rows, agentRows, modelRows] = await Promise.all([
+  const [allRows, allAgentRows, allModelRows, excludedRows] = await Promise.all([
     LlmUsageDaily.find({ ...dateMatch, agent_key: '', model: '' })
       .sort({ date: 1 })
       .lean(),
@@ -229,7 +257,11 @@ export async function getUserUsage(companyId, userId, { from, to } = {}) {
       agent_key: '',
       model: { $ne: '' },
     }).lean(),
+    excludeAgents.length ? LlmUsageDaily.find({ ...dateMatch, agent_key: { $in: [...excludeAgents] } }).lean() : [],
   ]);
+  const rows = subtractRows(allRows, excludedRows.filter((e) => !e.model));
+  const modelRows = subtractRows(allModelRows, excludedRows.filter((e) => e.model));
+  const agentRows = allAgentRows.filter((e) => !excludeAgents.includes(e.agent_key));
 
   return {
     company_id: cid,
@@ -254,6 +286,7 @@ export async function getUserUsage(companyId, userId, { from, to } = {}) {
       cache_read_input_tokens: r.cache_read_input_tokens,
       total_tokens: r.total_tokens,
       cost_usd: Number((r.cost_usd || 0).toFixed(6)),
+      billable_usd: Number((r.billable_usd ?? r.cost_usd ?? 0).toFixed(6)),
       call_count: r.call_count,
     })),
   };

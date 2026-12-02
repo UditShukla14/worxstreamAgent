@@ -1,13 +1,13 @@
 /**
  * Which AI apps a company has chosen, and whether each is switched on. One row per (company, app).
- * No row for Nova = Nova works as it always has (existing companies are not locked out); Raven needs an active row.
+ * No row for Nova = Nova works as it always has (existing companies are not locked out); Raven and governance need an active row.
  */
 import mongoose from 'mongoose';
 
 const schema = new mongoose.Schema(
   {
     company_id: { type: String, required: true },
-    app: { type: String, required: true, enum: ['nova', 'raven'] },
+    app: { type: String, required: true, enum: ['nova', 'raven', 'governance'] },
     status: { type: String, required: true, enum: ['active', 'paused', 'off'], default: 'active' },
     /** Admin-set label shown to the company, e.g. "Pro". */
     plan_name: { type: String, default: '' },

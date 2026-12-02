@@ -6,7 +6,7 @@ import { parseDateRange } from '../analytics/queries.js';
 import { listWallets as listNovaWallets } from '../analytics/novaWallet.js';
 import { listAppWallets } from './appWallet.js';
 import { listSubscriptions } from './subscriptions.js';
-import { APPS, APP_KEYS } from './registry.js';
+import { APPS, APP_KEYS, WALLET_APPS, NON_NOVA_AGENT_KEYS, appForAgentKey } from './registry.js';
 
 const emptyUsage = () => ({ total_tokens: 0, call_count: 0, cost_usd: 0, billable_usd: 0 });
 const addUsage = (into, row) => {
@@ -21,28 +21,35 @@ const subtract = (a, b) => ({
   cost_usd: Math.max(0, a.cost_usd - b.cost_usd),
   billable_usd: Math.max(0, a.billable_usd - b.billable_usd),
 });
+const noUsage = () => Object.fromEntries(APP_KEYS.map((key) => [key, emptyUsage()]));
 
-/** Usage per company and app: Raven = the 'raven' agent rows; Nova = everything else (company total minus Raven). */
+/** Usage per company and app: each wallet app = its agent rows; Nova = the company total minus those. */
 async function usageByCompany(range) {
   const rows = await LlmUsageDaily.find({
     date: { $gte: range.from, $lte: range.to },
     user_id: '',
     model: '',
-    agent_key: { $in: ['', 'raven'] },
+    agent_key: { $in: ['', ...NON_NOVA_AGENT_KEYS] },
   }).lean();
   const totals = new Map();
-  const raven = new Map();
-  for (const r of rows) {
-    const target = r.agent_key === 'raven' ? raven : totals;
-    if (!target.has(r.company_id)) target.set(r.company_id, emptyUsage());
-    addUsage(target.get(r.company_id), r);
-  }
   const out = new Map();
-  for (const [company, total] of totals) {
-    const r = raven.get(company) || emptyUsage();
-    out.set(company, { nova: subtract(total, r), raven: r });
+  const ensure = (company) => {
+    if (!out.has(company)) out.set(company, noUsage());
+    return out.get(company);
+  };
+  for (const r of rows) {
+    if (r.agent_key === '') {
+      if (!totals.has(r.company_id)) totals.set(r.company_id, emptyUsage());
+      addUsage(totals.get(r.company_id), r);
+      ensure(r.company_id);
+    } else {
+      addUsage(ensure(r.company_id)[appForAgentKey(r.agent_key)], r);
+    }
   }
-  for (const [company, r] of raven) if (!out.has(company)) out.set(company, { nova: emptyUsage(), raven: r });
+  for (const [company, total] of totals) {
+    const apps = out.get(company);
+    apps.nova = WALLET_APPS.reduce((left, app) => subtract(left, apps[app]), total);
+  }
   return out;
 }
 
@@ -50,33 +57,33 @@ const walletBrief = (w) => (w ? { enforced: w.enforced, remaining_usd: w.remaini
 
 export async function getAppsOverview({ from, to } = {}) {
   const range = parseDateRange(from, to);
-  const [usage, subs, novaWallets, ravenWallets] = await Promise.all([
+  const [usage, subs, novaWallets, ...appWallets] = await Promise.all([
     usageByCompany(range),
     listSubscriptions(),
     listNovaWallets(),
-    listAppWallets('raven'),
+    ...WALLET_APPS.map((app) => listAppWallets(app)),
   ]);
 
   const subBy = new Map(subs.map((s) => [`${s.company_id}|${s.app}`, s]));
-  const novaBy = new Map(novaWallets.map((w) => [w.company_id, w]));
-  const ravenBy = new Map(ravenWallets.map((w) => [w.company_id, w]));
-  const companies = new Set([...usage.keys(), ...subs.map((s) => s.company_id), ...novaBy.keys(), ...ravenBy.keys()]);
+  const byCompany = (list) => new Map(list.map((w) => [w.company_id, w]));
+  const walletsBy = { nova: byCompany(novaWallets), ...Object.fromEntries(WALLET_APPS.map((app, i) => [app, byCompany(appWallets[i])])) };
+  const companies = new Set([...usage.keys(), ...subs.map((s) => s.company_id), ...APP_KEYS.flatMap((app) => [...walletsBy[app].keys()])]);
   companies.delete('_unattributed');
 
   const rows = [...companies].map((company_id) => {
-    const u = usage.get(company_id) || { nova: emptyUsage(), raven: emptyUsage() };
-    const entry = (app, wallet) => {
+    const u = usage.get(company_id) || noUsage();
+    const entry = (app) => {
       const sub = subBy.get(`${company_id}|${app}`);
-      return { status: sub?.status ?? (app === 'nova' ? 'implicit' : 'not_subscribed'), plan_name: sub?.plan_name ?? '', usage: u[app], wallet: walletBrief(wallet) };
+      return { status: sub?.status ?? (app === 'nova' ? 'implicit' : 'not_subscribed'), plan_name: sub?.plan_name ?? '', usage: u[app], wallet: walletBrief(walletsBy[app].get(company_id)) };
     };
     return {
       company_id,
-      display_name: novaBy.get(company_id)?.display_name || '',
-      nova: entry('nova', novaBy.get(company_id)),
-      raven: entry('raven', ravenBy.get(company_id)),
+      display_name: walletsBy.nova.get(company_id)?.display_name || '',
+      ...Object.fromEntries(APP_KEYS.map((app) => [app, entry(app)])),
     };
   });
-  rows.sort((a, b) => b.nova.usage.billable_usd + b.raven.usage.billable_usd - (a.nova.usage.billable_usd + a.raven.usage.billable_usd));
+  const billed = (row) => APP_KEYS.reduce((sum, app) => sum + row[app].usage.billable_usd, 0);
+  rows.sort((a, b) => billed(b) - billed(a));
 
   const apps = APP_KEYS.map((key) => {
     const subscribers = { active: 0, paused: 0, off: 0, implicit: 0 };

@@ -1,6 +1,6 @@
 import { FormEvent, ReactNode, useEffect, useState } from 'react';
 import { Range, api, getKey, rangeLastDays, setKey, useRoute } from './lib';
-import { AppScope, AppScopeBar, DateRangeBar, ErrorBox } from './components/ui';
+import { APP_KEYS, AppScope, AppScopeBar, DateRangeBar, ErrorBox } from './components/ui';
 import Overview from './pages/Overview';
 import Companies from './pages/Companies';
 import CompanyDetail from './pages/CompanyDetail';
@@ -36,7 +36,7 @@ const NAV: { group: string; items: { page: string; label: string; icon: ReactNod
     { page: 'reconcile', label: 'Reconcile', icon: icon('M20 6L9 17l-5-5') },
   ] },
 ];
-const TITLES: Record<string, string> = { overview: 'Overview', growth: 'Growth & adoption', economics: 'Economics', quality: 'Quality & reliability', companies: 'Companies', company: 'Company', explorer: 'Usage explorer', apps: 'AI apps (Nova and Raven)', wallets: 'Wallets & credit', plans: 'Credit plans & pricing (Nova and Raven)', subscriptions: 'Company subscriptions', models: 'Models', reconcile: 'Reconcile with Anthropic' };
+const TITLES: Record<string, string> = { overview: 'Overview', growth: 'Growth & adoption', economics: 'Economics', quality: 'Quality & reliability', companies: 'Companies', company: 'Company', explorer: 'Usage explorer', apps: 'AI apps', wallets: 'Wallets & credit', plans: 'Credit plans & pricing', subscriptions: 'Company subscriptions', models: 'Models', reconcile: 'Reconcile with Anthropic' };
 
 function loadRange(): Range {
   try {
@@ -70,7 +70,7 @@ export default function App() {
   const [authed, setAuthed] = useState(Boolean(getKey()));
   const [range, setRange] = useState<Range>(loadRange);
   const [theme, setTheme] = useState<string>(() => { try { return localStorage.getItem('wx_admin_theme') || ''; } catch { return ''; } });
-  const [app, setApp] = useState<AppScope>(() => { try { const v = localStorage.getItem('wx_admin_app'); return v === 'nova' || v === 'raven' ? v : ''; } catch { return ''; } });
+  const [app, setApp] = useState<AppScope>(() => { try { const v = localStorage.getItem('wx_admin_app'); return APP_KEYS.find((k) => k === v) ?? ''; } catch { return ''; } });
   const route = useRoute();
 
   useEffect(() => { try { localStorage.setItem('wx_admin_app', app); } catch { /* ignore */ } }, [app]);

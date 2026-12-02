@@ -14,6 +14,7 @@ import CompanyAppSubscription from '../apps/models/CompanyAppSubscription.js';
 import CompanyNovaWallet from './models/CompanyNovaWallet.js';
 import { sanitizeModelTiers } from './taskModels.js';
 import LlmUsageEvent from './models/LlmUsageEvent.js';
+import { WALLET_APPS } from '../apps/registry.js';
 import WalletTransaction from './models/WalletTransaction.js';
 import { getNovaPlan, loadPlanContext } from './novaPlans.js';
 import { quoteForPrice } from './novaPricing.js';
@@ -441,7 +442,7 @@ export async function reverseWalletCredit(companyId, body = {}) {
 export async function listWalletTransactions(companyId, { limit = 25, before } = {}) {
   const id = String(companyId || '').trim();
   if (!id) return [];
-  const query = { company_id: id, app: { $ne: 'raven' } };
+  const query = { company_id: id, app: { $nin: [...WALLET_APPS] } };
   if (before) {
     const d = new Date(before);
     if (!Number.isNaN(d.getTime())) query.created_at = { $lt: d };
@@ -667,11 +668,22 @@ export async function assertNovaCredits(companyId) {
  * @param {string} companyId
  * @param {{ apply?: boolean }} [opts]
  */
+/**
+ * The ledger rows the Nova wallet paid for. Rows debited from another app's wallet carry `wallet_app`. Raven rows from before
+ * that field existed are told apart by agent; older governance rows were really debited from Nova, so they stay.
+ */
+export const novaLedgerMatch = (companyId) => ({
+  company_id: companyId,
+  unattributed: { $ne: true },
+  agent_key: { $ne: 'raven' },
+  wallet_app: { $nin: [...WALLET_APPS] },
+});
+
 export async function reconcileWalletFromLedger(companyId, { apply = false } = {}) {
   const id = String(companyId || '').trim();
   if (!id) throw new Error('companyId is required');
   const [agg] = await LlmUsageEvent.aggregate([
-    { $match: { company_id: id, unattributed: { $ne: true } } },
+    { $match: novaLedgerMatch(id) },
     {
       $group: {
         _id: null,

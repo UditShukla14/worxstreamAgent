@@ -159,13 +159,16 @@ export function appStatusBadge(status?: string | null) {
   return <Badge>not subscribed</Badge>;
 }
 
-export type AppScope = '' | 'nova' | 'raven';
+export type AppKey = 'nova' | 'raven' | 'governance';
+export type AppScope = '' | AppKey;
+export const APP_NAMES: Record<AppKey, string> = { nova: 'Nova', raven: 'Raven', governance: 'Control Tower' };
+export const APP_KEYS = Object.keys(APP_NAMES) as AppKey[];
 
-/** Which AI app the usage tabs show: both together (cumulative, the default) or one of them. */
+/** Which AI app the usage tabs show: all together (cumulative, the default) or one of them. */
 export function AppScopeBar({ value, onChange }: { value: AppScope; onChange: (v: AppScope) => void }) {
   return (
     <div className="seg" role="group" aria-label="AI app">
-      {([['', 'Nova + Raven'], ['nova', 'Nova'], ['raven', 'Raven']] as [AppScope, string][]).map(([v, label]) => (
+      {([['', 'All apps'], ...APP_KEYS.map((k) => [k, APP_NAMES[k]])] as [AppScope, string][]).map(([v, label]) => (
         <button key={v || 'all'} className={value === v ? 'on' : ''} onClick={() => onChange(v)}>{label}</button>
       ))}
     </div>
@@ -173,5 +176,5 @@ export function AppScopeBar({ value, onChange }: { value: AppScope; onChange: (v
 }
 
 export function appBadge(app?: string) {
-  return <Badge>{app === 'raven' ? 'Raven' : 'Nova'}</Badge>; // neutral: an app name is not a status
+  return <Badge>{APP_NAMES[(app || 'nova') as AppKey] ?? app}</Badge>; // neutral: an app name is not a status
 }

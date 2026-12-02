@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Row, go, int, pct, shortDate, usd, useApi } from '../lib';
-import { AppScope, Badge, Card, DataTable, ErrorBox, Kpi, Section, appBadge, walletBadge } from '../components/ui';
+import { APP_NAMES, AppKey, AppScope, Badge, Card, DataTable, ErrorBox, Kpi, Section, appBadge, walletBadge } from '../components/ui';
 
 export default function Wallets({ app = '' }: { app?: AppScope }) {
   const { data, error, loading } = useApi<Row>('/analytics/wallets', { app });
@@ -24,10 +24,10 @@ export default function Wallets({ app = '' }: { app?: AppScope }) {
         </div>
       </Section>
 
-      <Section title="By AI app" desc="Each app is paid for from its own wallet, so a company with both has two.">
+      <Section title="By AI app" desc="Each app is paid for from its own wallet, so a company has one per app.">
         <div className="grid k4">
           {(s.by_app as Row[]).map((a) => (
-            <Kpi key={a.app} label={`${a.app === 'raven' ? 'Raven' : 'Nova'} credit outstanding`} value={usd(a.outstanding_credit_usd)} hint={`${int(a.wallets)} wallets · ${usd(a.purchased_total_usd)} purchased · ${int(a.exhausted)} exhausted`} />
+            <Kpi key={a.app} label={`${APP_NAMES[a.app as AppKey] ?? a.app} credit outstanding`} value={usd(a.outstanding_credit_usd)} hint={`${int(a.wallets)} wallets · ${usd(a.purchased_total_usd)} purchased · ${int(a.exhausted)} exhausted`} />
           ))}
         </div>
       </Section>

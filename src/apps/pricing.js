@@ -22,6 +22,17 @@ export const DEFAULT_APP_PRICING = Object.freeze({
     /** Billable credit one mail analysis uses on average; "estimated_requests" is mails. */
     typical_request_usd: 0.004,
   },
+  governance: {
+    tiers: [
+      { min_usd: 0, margin_rate: 0.2 },
+      { min_usd: 100, margin_rate: 0.18 },
+      { min_usd: 500, margin_rate: 0.15 },
+    ],
+    custom_min_usd: 5,
+    custom_max_usd: 2000,
+    /** Placeholder estimate of one event check; staff tune it under Plans & pricing once real usage is known. */
+    typical_request_usd: 0.03,
+  },
 });
 
 const settingKey = (app) => `pricing:${app}`;

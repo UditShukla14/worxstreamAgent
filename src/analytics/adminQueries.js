@@ -9,7 +9,7 @@
 import LlmUsageDaily from './models/LlmUsageDaily.js';
 import LlmUsageEvent from './models/LlmUsageEvent.js';
 import ConversationTurn from '../nova/models/ConversationTurn.js';
-import { APPS, APP_KEYS, appForAgentKey } from '../apps/registry.js';
+import { APPS, APP_KEYS, appForAgentKey, WALLET_APPS, NON_NOVA_AGENT_KEYS, ledgerAgentKeys } from '../apps/registry.js';
 import { listAllWallets } from '../apps/walletsView.js';
 import { getAppWalletView } from '../apps/appWallet.js';
 import { parseDateRange } from './queries.js';
@@ -55,13 +55,18 @@ export function finishTotals(t = {}) {
 export const companyTotalRows = (extra = {}) => ({ user_id: '', agent_key: '', model: '', ...extra });
 
 /**
- * App scope for the rollups. The all-agents row ('') is Nova + Raven together; an app is the set of agent rows that belong
+ * App scope for the rollups. The all-agents row ('') is every app together; an app is the set of agent rows that belong
  * to it (Raven = the 'raven' agent, Nova = every other agent and control phase), so a scoped query sums those instead.
- * `app` is '' (cumulative, the default), 'nova' or 'raven'.
+ * `app` is '' (cumulative, the default) or an app key.
  */
 export const normalizeApp = (app) => (APP_KEYS.includes(String(app || '')) ? String(app) : '');
 /** agent_key matcher for queries that mean "all agents together" (company/user/model/day totals). */
-export const agentScope = (app) => (app === 'raven' ? 'raven' : app === 'nova' ? { $nin: ['', 'raven'] } : '');
+export const agentScope = (app) => {
+  if (app === 'nova') return { $nin: ['', ...NON_NOVA_AGENT_KEYS] };
+  const keys = ledgerAgentKeys(app);
+  if (!keys.length) return '';
+  return keys.length === 1 ? keys[0] : { $in: [...keys] };
+};
 /** agent_key matcher for queries that list agents (never the all-agents row). */
 export const agentListScope = (app) => (app ? agentScope(app) : { $ne: '' });
 
@@ -143,7 +148,7 @@ export async function getSummary({ from, to, app: appRaw } = {}) {
       { $group: { _id: '$date', ...SUMS } },
       { $sort: { _id: 1 } },
     ]),
-    app === 'raven' ? {} : turnsByDay(range), // chat turns are Nova's; Raven's unit of work is a model call (one per mail)
+    app && app !== 'nova' ? {} : turnsByDay(range), // chat turns are Nova's; the other apps count model calls
     listAllWallets(app),
     LlmUsageDaily.aggregate([
       { $match: { ...companyTotalRows({ agent_key: scope }), ...inRange } },
@@ -227,7 +232,7 @@ export async function getSummary({ from, to, app: appRaw } = {}) {
 /**
  * Generic usage explorer.
  * @param {{ from?: string, to?: string, app?: string, company_id?: string, user_id?: string, agent_key?: string, model?: string, group_by?: string }} q
- *   group_by: comma list of date,company,user,agent,model,app (app = Nova / Raven)
+ *   group_by: comma list of date,company,user,agent,model,app
  */
 export async function getUsage(q = {}) {
   const range = parseDateRange(q.from, q.to);
@@ -257,7 +262,7 @@ export async function getUsage(q = {}) {
 
   const rows = await LlmUsageDaily.aggregate([
     { $match: match },
-    ...(want('app') ? [{ $addFields: { _app: { $cond: [{ $eq: ['$agent_key', 'raven'] }, 'raven', 'nova'] } } }] : []),
+    ...(want('app') ? [{ $addFields: { _app: { $switch: { branches: WALLET_APPS.map((key) => ({ case: { $in: ['$agent_key', [...ledgerAgentKeys(key)]] }, then: key })), default: 'nova' } } } }] : []),
     { $group: { _id: Object.keys(id).length ? id : null, ...SUMS } },
     { $sort: want('date') ? { '_id.date': 1 } : { billable_usd: -1 } },
     { $limit: 5000 },
@@ -298,7 +303,7 @@ export async function getDirectory({ from, to, app: appRaw } = {}) {
       { $group: { _id: { c: '$company_id', u: '$user_id' } } },
       { $group: { _id: '$_id.c', users: { $sum: 1 } } },
     ]),
-    app === 'raven' ? [] : ConversationTurn.aggregate([
+    app && app !== 'nova' ? [] : ConversationTurn.aggregate([
       { $match: { created_at: dateBounds(range) } },
       { $group: { _id: '$company_id', turns: { $sum: 1 }, conversations: { $addToSet: '$conversation_id' } } },
       { $project: { turns: 1, conversations: { $size: '$conversations' } } },
@@ -313,7 +318,7 @@ export async function getDirectory({ from, to, app: appRaw } = {}) {
 
   const map = new Map();
   const ensure = (id) => {
-    if (!map.has(id)) map.set(id, { company_id: id, display_name: '', ...finishTotals({}), active_days: 0, last_active: null, first_seen: null, last_seen: null, users: 0, turns: 0, conversations: 0, wallet: null, raven_wallet: null, by_app: foldByApp([]) });
+    if (!map.has(id)) map.set(id, { company_id: id, display_name: '', ...finishTotals({}), active_days: 0, last_active: null, first_seen: null, last_seen: null, users: 0, turns: 0, conversations: 0, wallet: null, raven_wallet: null, governance_wallet: null, by_app: foldByApp([]) });
     return map.get(id);
   };
   for (const u of usage) Object.assign(ensure(u._id), finishTotals(u), { active_days: u.active_days, last_active: u.last_active });
@@ -330,12 +335,12 @@ export async function getDirectory({ from, to, app: appRaw } = {}) {
     const row = ensure(w.company_id);
     if (w.app === 'nova') row.display_name = w.display_name || row.display_name;
     const brief = { status: w.status, remaining_usd: w.remaining_usd, pct_left: w.pct_left, enforced: w.enforced, markup_rate: w.markup_rate, spent_usd: w.spent_usd, purchased_credit_usd: w.purchased_credit_usd, free_allowance_usd: w.free_allowance_usd };
-    if (w.app === 'raven') row.raven_wallet = brief;
-    else row.wallet = brief;
+    if (w.app === 'nova') row.wallet = brief;
+    else row[`${w.app}_wallet`] = brief;
   }
   // With an app selected, only companies that have it (usage or a wallet) are listed.
   const companies = [...map.values()]
-    .filter((c) => !app || c.call_count > 0 || (app === 'nova' ? c.wallet : c.raven_wallet))
+    .filter((c) => !app || c.call_count > 0 || (app === 'nova' ? c.wallet : c[`${app}_wallet`]))
     .sort((a, b) => b.billable_usd - a.billable_usd);
   return { from: range.from, to: range.to, app, companies };
 }
@@ -348,7 +353,7 @@ export async function getCompanyDetail(companyId, { from, to, app: appRaw } = {}
   const cid = String(companyId);
   const base = { company_id: cid, date: { $gte: range.from, $lte: range.to } };
 
-  const [totals, daily, userRows, agentRows, modelRows, turnsDay, userTurns, wallet, allAgentRows, ravenWallet] = await Promise.all([
+  const [totals, daily, userRows, agentRows, modelRows, turnsDay, userTurns, wallet, allAgentRows, ravenWallet, governanceWallet] = await Promise.all([
     LlmUsageDaily.aggregate([{ $match: { ...base, ...companyTotalRows({ agent_key: scope }) } }, { $group: { _id: null, ...SUMS } }]),
     LlmUsageDaily.aggregate([{ $match: { ...base, ...companyTotalRows({ agent_key: scope }) } }, { $group: { _id: '$date', ...SUMS } }, { $sort: { _id: 1 } }]),
     // Sum per user and day first (a scoped app spans several agent rows), then count each active day once.
@@ -360,8 +365,8 @@ export async function getCompanyDetail(companyId, { from, to, app: appRaw } = {}
     ]),
     LlmUsageDaily.aggregate([{ $match: { ...base, user_id: '', agent_key: agentListScope(app), model: '' } }, { $group: { _id: '$agent_key', ...SUMS } }, { $sort: { billable_usd: -1 } }]),
     LlmUsageDaily.aggregate([{ $match: { ...base, user_id: '', agent_key: scope, model: { $ne: '' } } }, { $group: { _id: '$model', ...SUMS } }, { $sort: { billable_usd: -1 } }]),
-    app === 'raven' ? {} : turnsByDay(range, { company_id: cid }),
-    app === 'raven' ? [] : ConversationTurn.aggregate([
+    app && app !== 'nova' ? {} : turnsByDay(range, { company_id: cid }),
+    app && app !== 'nova' ? [] : ConversationTurn.aggregate([
       { $match: { company_id: cid, created_at: dateBounds(range) } },
       { $group: { _id: '$user_id', turns: { $sum: 1 }, conversations: { $addToSet: '$conversation_id' } } },
       { $project: { turns: 1, conversations: { $size: '$conversations' } } },
@@ -369,6 +374,7 @@ export async function getCompanyDetail(companyId, { from, to, app: appRaw } = {}
     getWalletStatus(cid),
     LlmUsageDaily.aggregate([{ $match: { ...base, user_id: '', agent_key: { $ne: '' }, model: '' } }, { $group: { _id: '$agent_key', ...SUMS } }]),
     getAppWalletView(cid, 'raven'),
+    getAppWalletView(cid, 'governance'),
   ]);
 
   const turnsMap = new Map(userTurns.map((t) => [t._id, t]));
@@ -400,5 +406,6 @@ export async function getCompanyDetail(companyId, { from, to, app: appRaw } = {}
     models: modelRows.map((m) => ({ model: m._id, ...finishTotals(m) })),
     wallet,
     raven_wallet: ravenWallet,
+    governance_wallet: governanceWallet,
   };
 }

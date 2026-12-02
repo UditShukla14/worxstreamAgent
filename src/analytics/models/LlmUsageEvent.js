@@ -28,6 +28,8 @@ const llmUsageEventSchema = new mongoose.Schema(
       enum: LLM_USAGE_PHASES,
     },
     agent_key: { type: String, default: '' },
+    /** Which app's wallet this call was debited from. Rows from before the field existed have none. */
+    wallet_app: { type: String, default: undefined },
     /** Model we requested (stable key for rollups / wallet tiers). */
     model: { type: String, required: true },
     /** Model the API actually reports having served (snapshot id) — billing uses this. */

@@ -4,6 +4,7 @@
  */
 import LlmUsageDaily from '../analytics/models/LlmUsageDaily.js';
 import { parseDateRange } from '../analytics/queries.js';
+import { ledgerAgentKeys } from './registry.js';
 
 const dayMs = 86_400_000;
 const r6 = (n) => Number((n || 0).toFixed(6));
@@ -36,7 +37,7 @@ export function summarizeUsers(rows) {
 export async function getAppUsageForCompany(companyId, app, q = {}) {
   const range = parseDateRange(q.from, q.to);
   const user = q.userId ? String(q.userId) : '';
-  const base = { company_id: String(companyId), agent_key: app, model: '', date: { $gte: range.from, $lte: range.to } };
+  const base = { company_id: String(companyId), agent_key: { $in: [...ledgerAgentKeys(app)] }, model: '', date: { $gte: range.from, $lte: range.to } };
   const sums = { call_count: { $sum: '$call_count' }, total_tokens: { $sum: '$total_tokens' }, billable_usd: { $sum: { $ifNull: ['$billable_usd', '$cost_usd'] } } };
   const [dayRows, userRows] = await Promise.all([
     LlmUsageDaily.aggregate([{ $match: { ...base, user_id: user } }, { $group: { _id: '$date', ...sums } }]),

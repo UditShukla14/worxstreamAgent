@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import { Range, Row, compact, downloadCsv, go, int, usd, useApi } from '../lib';
-import { Card, DataTable, ErrorBox, Section, appStatusBadge } from '../components/ui';
+import { APP_KEYS, APP_NAMES, Card, DataTable, ErrorBox, Section, appStatusBadge } from '../components/ui';
 
 const credit = (w: Row | null) => (w && w.enforced && w.remaining_usd != null ? usd(w.remaining_usd) : <span className="muted">unlimited</span>);
 
-/** The hub: every AI app (Nova, Raven), who has it, what it costs and what is left. Each app is subscribed and paid for separately. */
+/** The hub: every AI app, who has it, what it costs and what is left. Each app is subscribed and paid for separately. */
 export default function AiApps({ range }: { range: Range }) {
   const { data, error, loading } = useApi<Row>('/analytics/apps', range);
   const [q, setQ] = useState('');
@@ -22,16 +22,22 @@ export default function AiApps({ range }: { range: Range }) {
   if (error) return <ErrorBox error={error} />;
   if (!data) return <div className="empty">Loading…</div>;
 
-  const exportCsv = () => downloadCsv('ai_apps.csv', rows.map((c) => ({
-    company_id: c.company_id, company: c.display_name,
-    nova_status: c.nova.status, nova_credit_usd: c.nova.wallet?.enforced ? c.nova.wallet.remaining_usd : '', nova_billed_usd: c.nova.usage.billable_usd,
-    raven_status: c.raven.status, raven_credit_usd: c.raven.wallet?.enforced ? c.raven.wallet.remaining_usd : '', raven_billed_usd: c.raven.usage.billable_usd, raven_tokens: c.raven.usage.total_tokens,
-  })), ['company_id', 'company', 'nova_status', 'nova_credit_usd', 'nova_billed_usd', 'raven_status', 'raven_credit_usd', 'raven_billed_usd', 'raven_tokens'].map((k) => ({ key: k, label: k })));
+  const billed = (c: Row): number => APP_KEYS.reduce((sum, k) => sum + c[k].usage.billable_usd, 0);
+  const exportCsv = () => {
+    const records = rows.map((c) => ({
+      company_id: c.company_id, company: c.display_name,
+      ...Object.fromEntries(APP_KEYS.flatMap((k) => [
+        [`${k}_status`, c[k].status], [`${k}_credit_usd`, c[k].wallet?.enforced ? c[k].wallet.remaining_usd : ''], [`${k}_billed_usd`, c[k].usage.billable_usd], [`${k}_tokens`, c[k].usage.total_tokens],
+      ])),
+    }));
+    const keys = ['company_id', 'company', ...APP_KEYS.flatMap((k) => ['status', 'credit_usd', 'billed_usd', 'tokens'].map((s) => `${k}_${s}`))];
+    downloadCsv('ai_apps.csv', records, keys.map((k) => ({ key: k, label: k })));
+  };
 
   return (
     <div className={loading ? 'loading' : ''}>
-      <Section title="AI apps" desc="Companies choose Nova, Raven or both. Each app has its own subscription and its own wallet, so each is paid for separately.">
-        <div className="grid c2">
+      <Section title="AI apps" desc="Companies choose any of the apps. Each app has its own subscription and its own wallet, so each is paid for separately.">
+        <div className="grid apps">
           {(data.apps as Row[]).map((a) => (
             <Card key={a.key} title={a.name} sub={a.description}>
               <dl className="kv">
@@ -53,9 +59,8 @@ export default function AiApps({ range }: { range: Range }) {
           <label className="field">Search<input className="input" placeholder="Company id or name" value={q} onChange={(e) => setQ(e.target.value)} /></label>
           <label className="field">App
             <select className="select" value={app} onChange={(e) => setApp(e.target.value)}>
-              <option value="">Both</option>
-              <option value="nova">Nova</option>
-              <option value="raven">Raven</option>
+              <option value="">All</option>
+              {APP_KEYS.map((k) => <option key={k} value={k}>{APP_NAMES[k]}</option>)}
             </select>
           </label>
           <form className="row" onSubmit={(e) => { e.preventDefault(); if (companyId.trim()) go(`company/${encodeURIComponent(companyId.trim())}`); }}>
@@ -71,14 +76,12 @@ export default function AiApps({ range }: { range: Range }) {
             onRow={(r) => go(`company/${encodeURIComponent(r.company_id)}`)}
             cols={[
               { key: 'company', label: 'Company', sortValue: (r) => (r.display_name || r.company_id).toLowerCase(), render: (r) => (<div>{r.display_name ? <b>{r.display_name}</b> : null}<div className="id muted">{r.company_id}</div></div>) },
-              { key: 'nova_status', label: 'Nova', sortValue: (r) => r.nova.status, render: (r) => appStatusBadge(r.nova.status) },
-              { key: 'nova_credit', label: 'Nova credit', align: 'r', sortValue: (r) => (r.nova.wallet?.enforced ? r.nova.wallet.remaining_usd ?? 1e9 : 1e9), render: (r) => credit(r.nova.wallet) },
-              { key: 'nova_billed', label: 'Nova billed', align: 'r', sortValue: (r) => r.nova.usage.billable_usd, render: (r) => usd(r.nova.usage.billable_usd) },
-              { key: 'raven_status', label: 'Raven', sortValue: (r) => r.raven.status, render: (r) => appStatusBadge(r.raven.status) },
-              { key: 'raven_credit', label: 'Raven credit', align: 'r', sortValue: (r) => (r.raven.wallet?.enforced ? r.raven.wallet.remaining_usd ?? 1e9 : 1e9), render: (r) => credit(r.raven.wallet) },
-              { key: 'raven_billed', label: 'Raven billed', align: 'r', sortValue: (r) => r.raven.usage.billable_usd, render: (r) => usd(r.raven.usage.billable_usd) },
-              { key: 'raven_tokens', label: 'Raven tokens', align: 'r', sortValue: (r) => r.raven.usage.total_tokens, render: (r) => compact(r.raven.usage.total_tokens) },
-              { key: 'billed', label: 'Total billed', align: 'r', sortValue: (r) => r.nova.usage.billable_usd + r.raven.usage.billable_usd, render: (r) => <b>{usd(r.nova.usage.billable_usd + r.raven.usage.billable_usd)}</b> },
+              ...APP_KEYS.flatMap((k) => [
+                { key: `${k}_status`, label: APP_NAMES[k], sortValue: (r: Row) => r[k].status, render: (r: Row) => appStatusBadge(r[k].status) },
+                { key: `${k}_credit`, label: `${APP_NAMES[k]} credit`, align: 'r' as const, sortValue: (r: Row) => (r[k].wallet?.enforced ? r[k].wallet.remaining_usd ?? 1e9 : 1e9), render: (r: Row) => credit(r[k].wallet) },
+                { key: `${k}_billed`, label: `${APP_NAMES[k]} billed`, align: 'r' as const, sortValue: (r: Row) => r[k].usage.billable_usd, render: (r: Row) => usd(r[k].usage.billable_usd) },
+              ]),
+              { key: 'billed', label: 'Total billed', align: 'r', sortValue: billed, render: (r) => <b>{usd(billed(r))}</b> },
             ]}
           />
         </Card>

@@ -1,5 +1,5 @@
 /**
- * Credit plans of an AI app (Raven): catalogue and views. Mirrors analytics/novaPlans.js for Nova.
+ * Credit plans of an AI app (Raven, governance): catalogue and views. Mirrors analytics/novaPlans.js for Nova.
  * A plan is a price; the credit it buys comes from the volume-discount rule (apps/pricing.js).
  */
 import AppPlan from './models/AppPlan.js';
@@ -85,6 +85,11 @@ export async function ensureDefaultPlans(app) {
       { plan_id: 'starter', name: 'Raven Starter', description: 'For trying Raven on a small team.', price_usd: 20, sort: 1, features: ['Summaries, categories and priority on new mail', ...common] },
       { plan_id: 'growth', name: 'Raven Growth', description: 'Everyday mail for a growing team.', price_usd: 100, sort: 2, features: ['Re-analyse any older mail on demand', ...common] },
       { plan_id: 'scale', name: 'Raven Scale', description: 'High mail volume across many mailboxes.', price_usd: 500, sort: 3, features: ['The largest bonus credit', ...common] },
+    ],
+    governance: [
+      { plan_id: 'starter', name: 'Control Tower Starter', description: 'For trying governance checks.', price_usd: 20, sort: 1, features: ['Policy and rule checks on business events', 'Alerts when a check fails'] },
+      { plan_id: 'growth', name: 'Control Tower Growth', description: 'Everyday checks for a growing team.', price_usd: 100, sort: 2, features: ['Re-run and redeliver checks', 'Bonus credit'] },
+      { plan_id: 'scale', name: 'Control Tower Scale', description: 'High event volume.', price_usd: 500, sort: 3, features: ['The largest bonus credit'] },
     ],
   }[app] || [];
   for (const plan of defaults) await savePlan(app, plan, { create: true });

@@ -6,6 +6,7 @@
  * Findings are persisted as pipeline steps so Control Tower can show each check.
  */
 
+import { governanceCreditBlock } from '../billing/access.js';
 import { randomUUID } from 'crypto';
 import PipelineRun from '../models/PipelineRun.js';
 import GovernanceAlert from '../models/GovernanceAlert.js';
@@ -13,6 +14,7 @@ import { getPipelineForEvent } from './pipelineConfig.js';
 import { getGovernanceAgent } from '../agents/registry.js';
 import { AEGIS_AGENT_KEY, getGovernanceAgentName } from '../agents/definitions.js';
 import {
+  buildCatalogBlock,
   buildMasterMessage,
   catalogCheckItems,
   customerTypeFromPayload,
@@ -403,6 +405,18 @@ async function runAegisChecks({
     })];
   }
 
+  // Control Tower is paid for from its own wallet: without a subscription and credit, nothing is sent to the model.
+  const blocked = await governanceCreditBlock(companyId);
+  if (blocked) {
+    return uniformCatalogSteps(items, {
+      verdict: 'skipped',
+      responseExcerpt: blocked.message,
+      message: 'Not checked',
+      detail: blocked.message,
+      relatedEntity: entityLabel,
+    });
+  }
+
   if (stopRequested(runId)) {
     return uniformCatalogSteps(items, {
       verdict: 'skipped',
@@ -439,11 +453,13 @@ async function runAegisChecks({
       agentKey: AEGIS_AGENT_KEY,
       snapshot,
       catalog,
+      includeCatalog: false,
     });
 
     const result = await agent.run(message, {
       fromAgent: 'control-tower',
       reason: `governance pipeline ${eventType}`,
+      catalogBlock: buildCatalogBlock(catalog, eventType),
       skipClarification: true,
       _companyId: companyId,
       _userId: userId || 'governance',
@@ -521,6 +537,8 @@ export async function evaluateGovernanceEvent({
     return { ok: false, findings: [], entityLabel };
   }
 
+  if (await governanceCreditBlock(companyId)) return { ok: false, findings: [], entityLabel };
+
   try {
     const message = buildMasterMessage({
       eventType,
@@ -529,10 +547,12 @@ export async function evaluateGovernanceEvent({
       agentKey: AEGIS_AGENT_KEY,
       snapshot: hydrated.snapshot,
       catalog,
+      includeCatalog: false,
     });
     const result = await agent.run(message, {
       fromAgent: 'vigil',
       reason: 'alert sweep re-check',
+      catalogBlock: buildCatalogBlock(catalog, eventType),
       skipClarification: true,
       _companyId: companyId,
       _userId: 'vigil',

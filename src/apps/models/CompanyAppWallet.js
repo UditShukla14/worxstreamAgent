@@ -1,5 +1,5 @@
 /**
- * Credit wallet of one AI app (Raven) for one company: free allowance + purchased credit - spent, in integer micro-USD
+ * Credit wallet of one AI app (Raven, governance) for one company: free allowance + purchased credit - spent, in integer micro-USD
  * of billable dollars. Same rules as the Nova wallet (analytics/novaWallet.js), one document per (company, app).
  */
 import mongoose from 'mongoose';
@@ -7,7 +7,7 @@ import mongoose from 'mongoose';
 const schema = new mongoose.Schema(
   {
     company_id: { type: String, required: true },
-    app: { type: String, required: true, enum: ['raven'] },
+    app: { type: String, required: true, enum: ['raven', 'governance'] },
     /** Enforced once an allowance is set or credit is granted; no wallet or not enforced = unlimited. */
     limits_enabled: { type: Boolean, default: false },
     free_allowance_micros: { type: Number, default: 0, min: 0 },

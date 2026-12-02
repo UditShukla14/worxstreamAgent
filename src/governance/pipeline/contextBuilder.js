@@ -4,6 +4,7 @@
 
 import { getGovernanceAgentName } from '../agents/definitions.js';
 import { catalogForEvent, getCatalogContext } from './catalogContext.js';
+import { compactForModel, compactSnapshot } from './compactContext.js';
 import { ruleAppliesToEvent } from './ruleEvents.js';
 import { normalizeEventType } from './pipelineConfig.js';
 
@@ -173,6 +174,15 @@ export function catalogCheckItems(catalog) {
   ].filter((row) => row.name);
 }
 
+/** The catalog part of the message. It repeats from event to event, so it is sent as its own cacheable block. */
+export function buildCatalogBlock(catalog, eventType) {
+  return [
+    'CATALOG CHECK (mandatory first step): the LIVE GOVERNANCE CATALOG below was loaded from Control Tower at the start of this run. It contains only active policies and active rules that apply to this event. Evaluate those items and nothing else.',
+    '',
+    formatCatalog(catalog, eventType),
+  ].join('\n');
+}
+
 export function buildMasterMessage({
   eventType,
   payload,
@@ -180,19 +190,10 @@ export function buildMasterMessage({
   agentKey,
   snapshot,
   catalog,
+  includeCatalog = true,
 }) {
   const label = entityLabelFromPayload(payload, eventType);
-  const catalogBlock = formatCatalog(catalog, eventType);
-  const payloadBlock = [
-    'WORXSTREAM EVENT PAYLOAD (source of truth — use these values exactly as the user sees them in the app):',
-    JSON.stringify(payload || {}, null, 2),
-  ].join('\n');
-  const snapshotBlock = snapshot
-    ? [
-      'SUPPLEMENTARY ENRICHMENT (credit invoices, product stock — only when missing from payload; never override payload fields):',
-      JSON.stringify(snapshot, null, 2),
-    ].join('\n')
-    : 'SUPPLEMENTARY ENRICHMENT: (not available)';
+  const extra = compactSnapshot(snapshot, payload);
 
   return [
     `Governance check for ${getGovernanceAgentName(agentKey)}.`,
@@ -200,21 +201,15 @@ export function buildMasterMessage({
     `Company ID: ${companyId}`,
     `Entity: ${label}`,
     '',
-    'CATALOG CHECK (mandatory first step): the LIVE GOVERNANCE CATALOG below was loaded from Control Tower at the start of this run. It contains only active policies and active rules that apply to this event. Evaluate those items and nothing else.',
+    'WORXSTREAM EVENT PAYLOAD (source of truth — use these values exactly as the user sees them in the app; empty values are omitted, so an absent field is empty):',
+    JSON.stringify(compactForModel(payload) ?? {}),
     '',
-    payloadBlock,
+    extra
+      ? `SUPPLEMENTARY ENRICHMENT (credit invoices, product stock — only when missing from payload; never override payload fields):\n${JSON.stringify(extra)}`
+      : 'SUPPLEMENTARY ENRICHMENT: (nothing beyond the payload)',
     '',
-    snapshotBlock,
-    '',
-    catalogBlock,
-    '',
-    'Use grossProfitPercentage, subTotal, grandTotal, totalAppliedCost, sections, and customer from the event payload — do not recalculate margins or totals.',
-    'Use the supplementary enrichment only for data missing from the payload (e.g. overdue invoice counts in enrichment.invoices, product stock_qty).',
-    'Do not call list_estimates, list_invoices, get_estimate_details, get_invoice_details, get_product_details, get_customer_details, or get_estimate_line_items to rediscover payload fields.',
-    'Product stock may appear on payload line items (availableQty) or in enrichment.products[].stock_qty.',
-    'Only call tools for a fact neither the payload nor snapshot provides.',
-    'Do not invent policies, rules, numeric defaults, or extra checks. If the live catalog is empty, return {"verdict":"pass","findings":[]}.',
-    'Evaluate every live-catalog item that applies to this event. Return the JSON output contract only.',
+    ...(includeCatalog ? [buildCatalogBlock(catalog, eventType), ''] : []),
+    'Use the payload margins and totals as they are (do not recalculate margins or totals). Overdue invoices are in enrichment.invoices; product stock is in line item availableQty or enrichment.products[].stock_qty. Call a tool only for a fact neither provides. Evaluate every applicable catalog item and return the JSON output contract only.',
   ].join('\n');
 }
 

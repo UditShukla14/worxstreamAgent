@@ -7,15 +7,15 @@
 
 import { config } from '../../config/index.js';
 import { createMessage } from '../../llm/anthropicClient.js';
-import { withPromptCaching } from '../../llm/promptCache.js';
+import { compactForModel } from '../pipeline/compactContext.js';
+import { cachedSystem, withPromptCaching } from '../../llm/promptCache.js';
 import { buildToolResultBlock } from '../../nova/agents/toolResultContent.js';
 import { usageMetaFromContext } from '../../analytics/usageMeta.js';
 import { getAnthropicTools, executeMcpTool } from '../../mcp/server.js';
 import { getToolIndex } from '../../mcp/toolIndex.js';
 
-const MAX_TOOL_ITERATIONS = Number.isFinite(config.agentRuntime?.maxToolIterations)
-  ? config.agentRuntime.maxToolIterations
-  : 15;
+/** A check reads one event; more lookup rounds than this only burn tokens. */
+const MAX_TOOL_ITERATIONS = Math.min(config.agentRuntime?.maxToolIterations || 6, 6);
 
 export class GovernanceAgent {
   /**
@@ -65,6 +65,8 @@ export class GovernanceAgent {
 
     // Never expose invoke_agent (removed) or chat specialist orchestration.
     allowSet.delete('invoke_agent');
+    // The catalog is already in the message; sending this tool's schema on every call buys nothing.
+    allowSet.delete('get_relevant_policies');
 
     if (allowSet.size === 0) {
       console.error(`❌ [${this.name}] no tools in domain bucket(s) [${domainKeys.join(', ')}]`);
@@ -102,17 +104,19 @@ export class GovernanceAgent {
 
       if (tools.length > 0) {
         params.tools = tools;
-        params.tool_choice = { type: 'auto' };
+        params.tool_choice = { type: iterations < MAX_TOOL_ITERATIONS ? 'auto' : 'none' };
       }
 
-      response = await createMessage(withPromptCaching(params), this._usageMeta(context));
+      // A cache write costs extra, so the event payload is only marked once a later round will reread it.
+      const cached = iterations === 1 ? { ...params, system: cachedSystem(params.system) } : withPromptCaching(params);
+      response = await createMessage(cached, this._usageMeta(context));
 
       if (response.usage) {
         totalInputTokens += response.usage.input_tokens || 0;
         totalOutputTokens += response.usage.output_tokens || 0;
       }
 
-      if (response.stop_reason === 'tool_use') {
+      if (response.stop_reason === 'tool_use' && iterations < MAX_TOOL_ITERATIONS) {
         const toolUseBlocks = response.content.filter((b) => b.type === 'tool_use');
         messages.push({ role: 'assistant', content: response.content });
 
@@ -134,7 +138,7 @@ export class GovernanceAgent {
               ? { error: String(result.error).slice(0, 300) }
               : {}),
           });
-          toolResults.push(buildToolResultBlock(block.id, result));
+          toolResults.push(buildToolResultBlock(block.id, compactForModel(result) ?? result));
         }
         messages.push({ role: 'user', content: toolResults });
         continue;
@@ -163,21 +167,15 @@ export class GovernanceAgent {
     };
   }
 
+  /** The catalog goes first as its own cached block: events of one company within a few minutes reread it cheaply. */
   _buildInitialMessages(message, context = {}) {
-    const turnPrompt = this._buildPrompt(message, context);
-    return [{ role: 'user', content: turnPrompt }];
-  }
-
-  _buildPrompt(message, context) {
-    const parts = [];
-    if (context.fromAgent) {
-      parts.push(`[Delegated from ${context.fromAgent}]`);
-      if (context.reason) parts.push(`Context: ${context.reason}`);
-    }
-    if (parts.length > 0) {
-      parts.push('', `Request: ${message}`);
-      return parts.join('\n');
-    }
-    return message;
+    if (!context.catalogBlock) return [{ role: 'user', content: message }];
+    return [{
+      role: 'user',
+      content: [
+        { type: 'text', text: context.catalogBlock, cache_control: { type: 'ephemeral' } },
+        { type: 'text', text: message },
+      ],
+    }];
   }
 }

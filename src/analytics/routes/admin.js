@@ -320,7 +320,7 @@ router.put('/analytics/nova-plans/:planId', async (req, res, next) => {
   }
 });
 
-// ---- AI apps hub (Nova + Raven): subscriptions and per-app wallets ------------------------------------------------
+// ---- AI apps hub (Nova, Raven, Control Tower): subscriptions and per-app wallets ------------------------------------------------
 
 const appInput = (res, next, err) => (err instanceof AppInputError || /must be|required/.test(err?.message || '')
   ? res.status(400).json({ success: false, error: err.message })
@@ -347,11 +347,11 @@ router.put('/analytics/companies/:companyId/apps/:app', async (req, res, next) =
   } catch (err) { appInput(res, next, err); }
 });
 
-/** Raven wallet: free allowance and markup (Nova's wallet keeps its own endpoints under /wallet). */
+/** App wallet (Raven, governance): free allowance and markup (Nova's wallet keeps its own endpoints under /wallet). */
 router.put('/analytics/companies/:companyId/apps/:app/wallet', async (req, res, next) => {
   try {
     const app = assertApp(req.params.app);
-    if (app !== 'raven') throw new AppInputError('Nova\'s wallet is managed under /wallet');
+    if (app === 'nova') throw new AppInputError('Nova\'s wallet is managed under /wallet');
     res.json({ success: true, data: await setAppAllowance(req.params.companyId, app, req.body || {}) });
   } catch (err) { appInput(res, next, err); }
 });
@@ -359,7 +359,7 @@ router.put('/analytics/companies/:companyId/apps/:app/wallet', async (req, res, 
 router.post('/analytics/companies/:companyId/apps/:app/credits', async (req, res, next) => {
   try {
     const app = assertApp(req.params.app);
-    if (app !== 'raven') throw new AppInputError('Nova credits are granted under /wallet/credits');
+    if (app === 'nova') throw new AppInputError('Nova credits are granted under /wallet/credits');
     // A plan or custom amount is priced here (credit, bonus, plan name); a bare amount_usd is a goodwill top-up.
     res.json({ success: true, data: await grantAppPurchase(req.params.companyId, app, req.body || {}) });
   } catch (err) { appInput(res, next, err); }
@@ -368,7 +368,7 @@ router.post('/analytics/companies/:companyId/apps/:app/credits', async (req, res
 router.get('/analytics/companies/:companyId/apps/:app/wallet', async (req, res, next) => {
   try {
     const app = assertApp(req.params.app);
-    if (app !== 'raven') throw new AppInputError('Nova\'s wallet is read under /wallet');
+    if (app === 'nova') throw new AppInputError('Nova\'s wallet is read under /wallet');
     res.json({ success: true, data: await getAppWalletView(req.params.companyId, app) });
   } catch (err) { appInput(res, next, err); }
 });
@@ -376,12 +376,12 @@ router.get('/analytics/companies/:companyId/apps/:app/wallet', async (req, res, 
 router.get('/analytics/companies/:companyId/apps/:app/wallet/transactions', async (req, res, next) => {
   try {
     const app = assertApp(req.params.app);
-    if (app !== 'raven') throw new AppInputError('Nova\'s history is read under /wallet/transactions');
+    if (app === 'nova') throw new AppInputError('Nova\'s history is read under /wallet/transactions');
     res.json({ success: true, data: await listAppTransactions(req.params.companyId, app, { limit: req.query.limit, before: req.query.before }) });
   } catch (err) { appInput(res, next, err); }
 });
 
-// ---- Credit plans and pricing of an AI app (Raven). Nova's stay under /nova-plans and /nova-pricing. ----
+// ---- Credit plans and pricing of an AI app (Raven, governance). Nova's stay under /nova-plans and /nova-pricing. ----
 
 const planApp = (req) => {
   const app = assertApp(req.params.app);

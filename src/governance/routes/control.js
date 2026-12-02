@@ -3,6 +3,7 @@
  * JWT is required; company_id is bound to the WorxStream session.
  */
 
+import { governanceCreditBlock } from '../billing/access.js';
 import { Router } from 'express';
 import GovernancePolicy from '../models/GovernancePolicy.js';
 import GovernanceRule from '../models/GovernanceRule.js';
@@ -32,8 +33,6 @@ import { customerTypeFromPayload, entityLabelFromPayload, preparedByFromPayload 
 import { eventTypesFromRule, parseRuleEventTypes, ruleChunkContent } from '../pipeline/ruleEvents.js';
 import { requireControlAuth } from '../../middleware/requireControlAuth.js';
 import { agentStatFromRuns } from '../pipeline/dashboardStats.js';
-import { createScheduleRouter } from '../schedules/routes.js';
-import { SCRIBE_AGENT_DEFINITION, SCRIBE_AGENT_KEY } from '../agents/reporting.js';
 
 const router = Router();
 
@@ -283,11 +282,6 @@ router.get('/agents', (_req, res) => {
     name: getGovernanceAgentName(key),
     description: def.description,
   }));
-  agents.push({
-    key: SCRIBE_AGENT_KEY,
-    name: SCRIBE_AGENT_DEFINITION.name.replace(/_agent$/, '').replace(/^./, (c) => c.toUpperCase()),
-    description: SCRIBE_AGENT_DEFINITION.description,
-  });
   res.json({ success: true, data: agents });
 });
 
@@ -699,6 +693,10 @@ router.post('/alerts/sweep', async (req, res, next) => {
   };
 
   try {
+    const blocked = await governanceCreditBlock(req.companyId);
+    if (blocked) {
+      return res.status(402).json({ success: false, code: 'GOVERNANCE_CREDIT_EXHAUSTED', error: blocked.message });
+    }
     await runAlertSweep({
       companyId: req.companyId,
       onStart: () => {
@@ -877,6 +875,5 @@ router.get('/dashboard', async (req, res, next) => {
   }
 });
 
-router.use(createScheduleRouter());
 
 export default router;

@@ -194,7 +194,7 @@ describe('admin app scope', async () => {
   it('maps an app to the agent rows of the rollup', () => {
     assert.equal(agentScope(''), '');
     assert.equal(agentScope('raven'), 'raven');
-    assert.deepEqual(agentScope('nova'), { $nin: ['', 'raven'] });
+    assert.deepEqual(agentScope('nova'), { $nin: ['', 'raven', 'aegis', 'vigil'] });
     assert.deepEqual(agentListScope(''), { $ne: '' });
     assert.equal(agentListScope('raven'), 'raven');
   });

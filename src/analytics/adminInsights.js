@@ -9,6 +9,7 @@
  * Revenue = billable (customer-facing); cost = Anthropic provider cost. Both come from usage rollups.
  */
 
+import { APP_KEYS } from '../apps/registry.js';
 import LlmUsageDaily from './models/LlmUsageDaily.js';
 import ConversationTurn from '../nova/models/ConversationTurn.js';
 import { parseDateRange } from './queries.js';
@@ -87,7 +88,7 @@ export async function getEconomics({ from, to, app: appRaw } = {}) {
     LlmUsageDaily.aggregate([{ $match: { ...inRange, user_id: '', agent_key: agentListScope(app), model: '' } }, { $group: { _id: '$agent_key', ...SUMS } }, { $sort: { billable_usd: -1 } }]),
     LlmUsageDaily.aggregate([{ $match: { ...inRange, user_id: '', agent_key: scope, model: { $ne: '' } } }, { $group: { _id: '$model', ...SUMS } }, { $sort: { billable_usd: -1 } }]),
     employeeActivity(range.from, range.to, app),
-    app === 'raven' ? 0 : ConversationTurn.countDocuments({ created_at: dateBounds(range) }), // chat turns are Nova's
+    app && app !== 'nova' ? 0 : ConversationTurn.countDocuments({ created_at: dateBounds(range) }), // chat turns are Nova's
     LlmUsageDaily.aggregate([{ $match: { ...inRange, user_id: '', agent_key: { $ne: '' }, model: '' } }, { $group: { _id: '$agent_key', ...SUMS } }]),
   ]);
 
@@ -415,9 +416,9 @@ export async function getWalletsInsights({ app: appRaw } = {}) {
     { $match: { ...attributed, ...companyTotalRows({ agent_key: scope }), date: { $gte: from, $lte: today } } },
     { $group: { _id: '$company_id', billable: { $sum: { $ifNull: ['$billable_usd', '$cost_usd'] } } } },
   ]);
-  // Each wallet burns only its own app's usage: Nova's wallet pays for Nova, Raven's for Raven.
-  const [wallets, novaBurn, ravenBurn] = await Promise.all([listAllWallets(app), burnOf(agentScope('nova')), burnOf(agentScope('raven'))]);
-  const burnMaps = { nova: new Map(novaBurn.map((b) => [b._id, b.billable / BURN_WINDOW_DAYS])), raven: new Map(ravenBurn.map((b) => [b._id, b.billable / BURN_WINDOW_DAYS])) };
+  // Each wallet burns only its own app's usage.
+  const [wallets, ...burns] = await Promise.all([listAllWallets(app), ...APP_KEYS.map((key) => burnOf(agentScope(key)))]);
+  const burnMaps = Object.fromEntries(APP_KEYS.map((key, i) => [key, new Map(burns[i].map((b) => [b._id, b.billable / BURN_WINDOW_DAYS]))]));
 
   const rows = wallets.map((w) => {
     const perDay = burnMaps[w.app]?.get(w.company_id) || 0;
@@ -447,7 +448,7 @@ export async function getWalletsInsights({ app: appRaw } = {}) {
     exhausted_free_allowance: usedFree.length,
     converted_to_paid: converted.length,
     conversion_pct: r2(safeDiv(converted.length, usedFree.length) * 100),
-    by_app: ['nova', 'raven'].map((key) => {
+    by_app: APP_KEYS.map((key) => {
       const own = rows.filter((w) => w.app === key);
       return { app: key, wallets: own.length, outstanding_credit_usd: r2(own.filter((w) => w.enforced).reduce((a, w) => a + Math.max(0, w.remaining_usd), 0)), purchased_total_usd: r2(own.reduce((a, w) => a + w.purchased_credit_usd, 0)), exhausted: own.filter((w) => w.status === 'exhausted').length };
     }),

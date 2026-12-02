@@ -18,7 +18,7 @@ export default function Overview({ range, app = '' }: { range: Range; app?: AppS
         <Kpi label="Gross margin" value={usd(k.margin_usd)} hint={`${pct100(k.margin_pct)} of revenue`} />
         <Kpi label="Active companies" value={int(k.active_companies)} cur={k.active_companies} prev={p.active_companies} />
         <Kpi label="Active employees" value={int(k.active_users)} cur={k.active_users} prev={p.active_users} />
-        <Kpi label="Nova chat turns" value={int(k.turns)} hint={app === 'raven' ? 'Raven works per mail (see model calls)' : k.turns ? `${usd(k.avg_cost_per_turn_usd)} avg revenue / turn` : ''} />
+        <Kpi label="Nova chat turns" value={int(k.turns)} hint={app && app !== 'nova' ? 'Only Nova has chat turns (see model calls)' : k.turns ? `${usd(k.avg_cost_per_turn_usd)} avg revenue / turn` : ''} />
         <Kpi label="Model calls" value={compact(k.call_count)} cur={k.call_count} prev={p.call_count} />
         <Kpi label="Prompt-cache hit rate" value={pct(k.cache_hit_rate)} hint="share of input tokens read from cache" />
       </div>
@@ -46,7 +46,7 @@ export default function Overview({ range, app = '' }: { range: Range; app?: AppS
           <BarList rows={data.top_companies.map((c: Row) => ({ ...c, label: name(c) }))} labelKey="company_id" valueKey="billable_usd" fmt={(n) => usd(n)} onClick={(r) => go(`company/${encodeURIComponent(r.company_id)}`)} secondary={(r) => `${int(r.call_count)} calls`} />
         </Card>
         <div className="stack">
-          <Card title="Wallet health" sub="Nova and Raven wallets. Click to review">
+          <Card title="Wallet health" sub="Wallets of every app. Click to review">
             <div className="row" style={{ gap: 8 }} onClick={() => go('wallets')}>
               <Badge tone="bad">{w.exhausted || 0} exhausted</Badge>
               <Badge tone="warn">{w.low || 0} low</Badge>

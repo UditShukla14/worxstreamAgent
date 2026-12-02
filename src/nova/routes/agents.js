@@ -23,24 +23,25 @@ import {
 } from '../agents/conversationTurns.js';
 import { requireWorxstreamAuth } from '../../middleware/requireWorxstreamAuth.js';
 import { resolveConversationTenantIds } from '../../utils/worxstreamCredentials.js';
-import ScheduleDefinition from '../../governance/models/ScheduleDefinition.js';
-import ScheduleRun from '../../governance/models/ScheduleRun.js';
+import ScheduleDefinition from '../models/ScheduleDefinition.js';
+import ScheduleRun from '../models/ScheduleRun.js';
 import {
   activeQuery as scheduleActiveQuery,
   definitionToApi as scheduleDefinitionToApi,
   runToApi as scheduleRunToApi,
   runDetailToApi as scheduleRunDetailToApi,
-} from '../../governance/schedules/routes.js';
+} from '../schedules/presenters.js';
 import {
   computeNextRunAt,
   queueScheduleDefinition,
-} from '../../governance/schedules/engine.js';
+} from '../schedules/engine.js';
 import {
   computeFlowNextRunAt,
   isFlowRecipe,
-} from '../../governance/schedules/flowEngine.js';
+} from '../schedules/flowEngine.js';
 import { assertNovaCredits, getWallet, walletToApi, listWalletTransactions } from '../../analytics/novaWallet.js';
 import { getCompanyUsage, getUserUsage } from '../../analytics/queries.js';
+import { ledgerAgentKeys } from '../../apps/registry.js';
 import { toCustomerUsage } from '../../analytics/customerUsage.js';
 import { listNovaPlans, toCustomerPlan, loadPlanContext } from '../../analytics/novaPlans.js';
 import { quoteForPrice, toCustomerQuote, bonusTiers } from '../../analytics/novaPricing.js';
@@ -166,7 +167,7 @@ router.get('/usage', async (req, res) => {
   try {
     const tenant = requireConversationTenant(req, res);
     if (!tenant) return;
-    const data = await getCompanyUsage(tenant.company_id, { from: req.query.from, to: req.query.to, groupBy: 'day' });
+    const data = await getCompanyUsage(tenant.company_id, { from: req.query.from, to: req.query.to, groupBy: 'day', excludeAgents: ledgerAgentKeys('governance') });
     res.json({ success: true, data: toCustomerUsage(data) });
   } catch (error) {
     console.error('usage error:', error?.message);
@@ -179,7 +180,7 @@ router.get('/usage/users/:userId', async (req, res) => {
   try {
     const tenant = requireConversationTenant(req, res);
     if (!tenant) return;
-    const data = await getUserUsage(tenant.company_id, req.params.userId, { from: req.query.from, to: req.query.to });
+    const data = await getUserUsage(tenant.company_id, req.params.userId, { from: req.query.from, to: req.query.to, excludeAgents: ledgerAgentKeys('governance') });
     res.json({ success: true, data: toCustomerUsage(data) });
   } catch (error) {
     console.error('user usage error:', error?.message);

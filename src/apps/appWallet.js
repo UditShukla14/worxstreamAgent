@@ -1,8 +1,9 @@
 /**
- * App wallets (Raven). Money is integer micro-USD of BILLABLE dollars; every write is one atomic update so
+ * App wallets (Raven, governance). Money is integer micro-USD of BILLABLE dollars; every write is one atomic update so
  * concurrent usage reports cannot lose a debit.
  */
 import CompanyAppWallet from './models/CompanyAppWallet.js';
+import { APP_SETTINGS } from './registry.js';
 import WalletTransaction from '../analytics/models/WalletTransaction.js';
 import { USAGE_ALERT_RATIO, sendUsageAlert } from './alerts.js';
 import { usdToMicros, microsToUsd, clampMarkup } from '../analytics/costing.js';
@@ -14,18 +15,20 @@ const n = (v) => (Number.isFinite(v) ? v : 0);
 
 export const remainingMicros = (doc) => n(doc?.free_allowance_micros) + n(doc?.purchased_credit_micros) - n(doc?.spent_micros);
 
-/** Default markup of an app: RAVEN_MARKUP_RATE, else the shared NOVA_MARKUP_RATE. */
+const appEnv = (app, suffix) => process.env[`${APP_SETTINGS[app]?.envPrefix}_${suffix}`];
+
+/** Default markup of an app: <APP>_MARKUP_RATE, else the shared NOVA_MARKUP_RATE. */
 export function defaultMarkup(app) {
-  const own = app === 'raven' ? process.env.RAVEN_MARKUP_RATE : undefined;
+  const own = appEnv(app, 'MARKUP_RATE');
   return clampMarkup(own !== undefined && own !== '' ? Number(own) : (config.billing?.markupRate ?? 0));
 }
 
 /**
- * Credit every company gets by default (RAVEN_DEFAULT_CREDIT_USD, $5). No company is ever unlimited: a Raven wallet without credit
+ * Default credit of an app (<APP>_DEFAULT_CREDIT_USD, $5). No company is ever unlimited: an app wallet without credit
  * is given this allowance the first time it is needed. 0 turns the default off (then only staff-set wallets exist).
  */
-export const defaultCreditUsd = () => {
-  const raw = process.env.RAVEN_DEFAULT_CREDIT_USD;
+export const defaultCreditUsd = (app = 'raven') => {
+  const raw = appEnv(app, 'DEFAULT_CREDIT_USD');
   const n = raw === undefined || raw === '' ? 5 : Number.parseFloat(raw);
   return Number.isFinite(n) ? Math.max(0, n) : 5;
 };
@@ -262,11 +265,11 @@ export async function listAppWallets(app) {
 }
 
 /**
- * Every Raven wallet in the shape of the Nova wallet list (analytics/novaWallet.js listWallets), so both can be shown in one table.
+ * Every wallet of one app in the shape of the Nova wallet list (analytics/novaWallet.js listWallets), so both can be shown in one table.
  * status: exhausted | low | ok | unlimited
  */
-export async function listRavenWalletRows() {
-  const docs = await CompanyAppWallet.find({ app: 'raven' }).lean();
+export async function listAppWalletRows(app) {
+  const docs = await CompanyAppWallet.find({ app }).lean();
   return docs.map((d) => {
     const total = n(d.free_allowance_micros) + n(d.purchased_credit_micros);
     const remaining = total - n(d.spent_micros);
@@ -278,7 +281,7 @@ export async function listRavenWalletRows() {
         : isLowBalance({ enforced: true, remaining: remainingUsd, granted: microsToUsd(total) }) ? 'low' : 'ok';
     }
     return {
-      app: 'raven',
+      app,
       company_id: String(d.company_id),
       display_name: '',
       seats: null,
@@ -305,7 +308,7 @@ export async function listRavenWalletRows() {
  */
 export async function provisionDefaultWallet(companyId, app) {
   const cid = id(companyId);
-  const credit = defaultCreditUsd();
+  const credit = defaultCreditUsd(app);
   if (!cid || credit <= 0) return false;
   const micros = usdToMicros(credit);
   try {
@@ -353,7 +356,7 @@ export async function checkUsageAlert(doc, app, { send } = {}) {
     );
     if (claim.modifiedCount !== 1) return false;
     await sendUsageAlert({
-      app: app === 'raven' ? 'Raven' : app,
+      app,
       companyId: doc.company_id,
       grantedUsd: microsToUsd(granted),
       spentUsd: microsToUsd(n(doc.spent_micros)),

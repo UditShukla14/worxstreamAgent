@@ -12,6 +12,8 @@ import CompanyAppWallet from '../apps/models/CompanyAppWallet.js';
 import CompanyAppSubscription from '../apps/models/CompanyAppSubscription.js';
 import { ensureDefaultPlans } from '../apps/plans.js';
 import { capExistingRavenCompanies } from '../apps/subscriptions.js';
+import { capExistingGovernanceCompanies } from '../governance/billing/access.js';
+import { ledgerAgentKeys } from '../apps/registry.js';
 import LlmUsageDaily from './models/LlmUsageDaily.js';
 
 export async function ensureAnalyticsIndexes() {
@@ -73,6 +75,13 @@ export async function ensureAnalyticsIndexes() {
       usageCompanyIds: () => LlmUsageDaily.distinct('company_id', { agent_key: 'raven', user_id: '', model: '' }),
     });
     if (capped || subscribed) console.log(`📦 Raven: ${capped} existing companies capped at the default credit (${subscribed} added as existing users)`);
+    const seededGovernance = await ensureDefaultPlans('governance');
+    if (seededGovernance) console.log(`📦 Seeded ${seededGovernance} default Control Tower credit plans`);
+    // Companies that already ran governance checks (billed to Nova until now) get a governance subscription and the default credit.
+    const governance = await capExistingGovernanceCompanies({
+      usageCompanyIds: () => LlmUsageDaily.distinct('company_id', { agent_key: { $in: [...ledgerAgentKeys('governance')] }, user_id: '', model: '' }),
+    });
+    if (governance.capped || governance.subscribed) console.log(`📦 Control Tower: ${governance.capped} existing companies capped at the default credit (${governance.subscribed} added as existing users)`);
   } catch (err) {
     console.warn('⚠️  Could not prepare AI app plans:', err?.message || err);
   }

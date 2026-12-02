@@ -1,6 +1,6 @@
 /**
  * Customer endpoints for an AI app's wallet and credit plans, mounted at /api/agents/apps (same per-request credentials as chat:
- * companyId, userId, apiToken). Only Raven today; Nova keeps its own /api/agents/wallet and /api/agents/plans.
+ * companyId, userId, apiToken). Raven and governance; Nova keeps its own /api/agents/wallet and /api/agents/plans.
  *
  *   GET  /:app/wallet                  the company's wallet (no markup, no staff notes)
  *   GET  /:app/wallet/transactions     credit history

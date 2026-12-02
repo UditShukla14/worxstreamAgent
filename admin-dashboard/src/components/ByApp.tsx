@@ -1,8 +1,8 @@
 import { Row, compact, int, pct100, usd } from '../lib';
 import { Card } from './ui';
 
-/** Nova and Raven side by side, and their sum: the cumulative picture for whatever range is selected. */
-export default function ByApp({ rows, title = 'By AI app', sub = 'Cumulative across Nova and Raven. Each app is billed from its own wallet.' }: { rows: Row[]; title?: string; sub?: string }) {
+/** The AI apps side by side, and their sum: the cumulative picture for whatever range is selected. */
+export default function ByApp({ rows, title = 'By AI app', sub = 'Cumulative across all apps. Each app is billed from its own wallet.' }: { rows: Row[]; title?: string; sub?: string }) {
   if (!rows?.length) return null;
   const total = rows.reduce((a, r) => ({
     billable_usd: a.billable_usd + r.billable_usd, cost_usd: a.cost_usd + r.cost_usd, call_count: a.call_count + r.call_count, total_tokens: a.total_tokens + r.total_tokens,

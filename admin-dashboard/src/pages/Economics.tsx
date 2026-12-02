@@ -23,8 +23,8 @@ export default function Economics({ range, app = '' }: { range: Range; app?: App
 
   return (
     <div className={loading ? 'loading' : ''}>
-      <Section title="By AI app" desc="Nova and Raven side by side for the selected range, and their sum.">
-        <ByApp rows={data.by_app} title="Revenue and cost by app" sub="Cumulative across both apps." />
+      <Section title="By AI app" desc="The AI apps side by side for the selected range, and their sum.">
+        <ByApp rows={data.by_app} title="Revenue and cost by app" sub="Cumulative across all apps." />
       </Section>
 
       <Section title="Revenue run-rate" desc="Always the latest 30 days and the current month — not affected by the date range.">

@@ -1,12 +1,12 @@
 /**
  * Usage invoice for a company over a date range, generated on demand by staff (the Reconcile page). It lists, per day, what
- * the company was charged for Nova and for Raven (the ledger's BILLABLE amounts, which already include the markup) and the
+ * the company was charged for each AI app (the ledger's BILLABLE amounts, which already include the markup) and the
  * total. Anthropic's cost, the markup and the margin are never shown. Nothing is stored: the same range always gives the
  * same numbers, because they come from the usage rollups.
  */
 import LlmUsageDaily from '../analytics/models/LlmUsageDaily.js';
 import { parseDateRange } from '../analytics/queries.js';
-import { appForAgentKey } from '../apps/registry.js';
+import { APP_KEYS, appForAgentKey } from '../apps/registry.js';
 import { renderInvoiceDocument, esc } from './invoiceTheme.js';
 import { UNATTRIBUTED } from '../analytics/recordUsage.js';
 
@@ -22,27 +22,33 @@ const r6 = (n) => Number((n || 0).toFixed(6));
 export const billableOf = (row) => (row.billable_micros != null ? row.billable_micros / 1e6 : (row.billable_usd ?? row.cost_usd ?? 0));
 
 /**
- * Pure: the company's per-agent day rows -> one row per day with Nova, Raven and total, and the period totals.
+ * Pure: the company's per-agent day rows -> one row per day with each app's amount and the total, and the period totals.
  * Days with nothing are left out of the table.
  * @param {Array<{ date: string, agent_key: string, call_count?: number, billable_micros?: number, billable_usd?: number, cost_usd?: number }>} rows
  */
 export function foldInvoiceDays(rows) {
+  const amounts = () => Object.fromEntries(APP_KEYS.map((app) => [`${app}_usd`, 0]));
+  const sumApps = (r) => APP_KEYS.reduce((sum, app) => sum + r[`${app}_usd`], 0);
+  const rounded = (r) => Object.fromEntries(APP_KEYS.map((app) => [`${app}_usd`, r6(r[`${app}_usd`])]));
   const byDay = new Map();
   for (const r of rows) {
-    const day = byDay.get(r.date) || { date: r.date, nova_usd: 0, raven_usd: 0, calls: 0, tokens: 0 };
-    const amount = billableOf(r);
-    if (appForAgentKey(r.agent_key) === 'raven') day.raven_usd += amount;
-    else day.nova_usd += amount;
+    const day = byDay.get(r.date) || { date: r.date, ...amounts(), calls: 0, tokens: 0 };
+    day[`${appForAgentKey(r.agent_key)}_usd`] += billableOf(r);
     day.calls += r.call_count || 0;
     day.tokens += r.total_tokens || 0;
     byDay.set(r.date, day);
   }
   const days = [...byDay.values()]
-    .map((d) => ({ ...d, nova_usd: r6(d.nova_usd), raven_usd: r6(d.raven_usd), total_usd: r6(d.nova_usd + d.raven_usd) }))
+    .map((d) => ({ ...d, ...rounded(d), total_usd: r6(sumApps(d)) }))
     .filter((d) => d.total_usd > 0 || d.calls > 0)
     .sort((a, b) => (a.date < b.date ? -1 : 1));
-  const totals = days.reduce((a, d) => ({ nova_usd: a.nova_usd + d.nova_usd, raven_usd: a.raven_usd + d.raven_usd, calls: a.calls + d.calls, tokens: a.tokens + d.tokens }), { nova_usd: 0, raven_usd: 0, calls: 0, tokens: 0 });
-  return { days, totals: { nova_usd: r6(totals.nova_usd), raven_usd: r6(totals.raven_usd), calls: totals.calls, tokens: totals.tokens, total_usd: r6(totals.nova_usd + totals.raven_usd) } };
+  const totals = days.reduce((a, d) => {
+    for (const app of APP_KEYS) a[`${app}_usd`] += d[`${app}_usd`];
+    a.calls += d.calls;
+    a.tokens += d.tokens;
+    return a;
+  }, { ...amounts(), calls: 0, tokens: 0 });
+  return { days, totals: { ...rounded(totals), calls: totals.calls, tokens: totals.tokens, total_usd: r6(sumApps(totals)) } };
 }
 
 /** Companies with something to invoice in the range, biggest first (for the company picker). */
