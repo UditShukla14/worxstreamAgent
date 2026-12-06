@@ -11,6 +11,7 @@ import {
   getAgentKeys,
 } from '../agents/agentDefinitions.js';
 import { getToolIndex } from '../../mcp/toolIndex.js';
+import { executeMcpTool } from '../../mcp/server.js';
 import { rex } from '../agents/AgentTracker.js';
 import {
   runCoworkerTurn,
@@ -29,15 +30,17 @@ import {
   activeQuery as scheduleActiveQuery,
   definitionToApi as scheduleDefinitionToApi,
   runToApi as scheduleRunToApi,
+  loadRunCharges as loadScheduleRunCharges,
   runDetailToApi as scheduleRunDetailToApi,
 } from '../schedules/presenters.js';
 import {
-  computeNextRunAt,
   queueScheduleDefinition,
 } from '../schedules/engine.js';
+import { listSchedulesPage, listRunsPage, scheduleSummary } from '../schedules/scheduleQueries.js';
+import { previewCadence } from '../schedules/cronSchedule.js';
 import {
-  computeFlowNextRunAt,
-  isFlowRecipe,
+  MAX_ACTIVE_FLOW_SCHEDULES,
+  computeScheduledNextRunAt,
 } from '../schedules/flowEngine.js';
 import { assertNovaCredits, getWallet, walletToApi, listWalletTransactions } from '../../analytics/novaWallet.js';
 import { getCompanyUsage, getUserUsage } from '../../analytics/queries.js';
@@ -760,6 +763,15 @@ router.get('/schedules', async (req, res) => {
   try {
     const tenant = requireConversationTenant(req, res);
     if (!tenant) return;
+    const activeCount = await ScheduleDefinition.countDocuments(scheduleActiveQuery(
+      scheduleOwnerFilter(tenant, { kind: 'flow_recipe', active: true }),
+    ));
+    const meta = { activeCount, activeLimit: MAX_ACTIVE_FLOW_SCHEDULES };
+    // Paginated mode (the schedule tab): page, page_size, q, status, sort, dir.
+    if (['page', 'page_size', 'q', 'status', 'sort'].some((k) => req.query[k] != null)) {
+      const result = await listSchedulesPage(tenant, req.query);
+      return res.json({ success: true, ...result, meta });
+    }
     const kind = String(req.query.kind || 'flow_recipe');
     const filter = scheduleOwnerFilter(tenant);
     if (kind !== 'all') filter.kind = kind;
@@ -769,9 +781,84 @@ router.get('/schedules', async (req, res) => {
     const rows = await ScheduleDefinition.find(scheduleActiveQuery(filter))
       .sort({ updated_at: -1 })
       .limit(Math.min(100, Math.max(1, parseInt(String(req.query.limit || '50'), 10) || 50)));
-    res.json({ success: true, data: rows.map(scheduleDefinitionToApi) });
+    // `meta` lets the UI show "12 of 25 active schedules" before the user hits the limit.
+    res.json({ success: true, data: rows.map(scheduleDefinitionToApi), meta });
   } catch (error) {
     console.error('❌ List schedules error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Static paths first: they must not be read as a schedule id.
+router.get('/schedules/summary', async (req, res) => {
+  try {
+    const tenant = requireConversationTenant(req, res);
+    if (!tenant) return;
+    const data = await scheduleSummary(tenant);
+    res.json({ success: true, data: { ...data, activeLimit: MAX_ACTIVE_FLOW_SCHEDULES } });
+  } catch (error) {
+    console.error('❌ Schedule summary error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.get('/schedules/runs', async (req, res) => {
+  try {
+    const tenant = requireConversationTenant(req, res);
+    if (!tenant) return;
+    res.json({ success: true, ...(await listRunsPage(tenant, { query: req.query })) });
+  } catch (error) {
+    console.error('❌ List all schedule runs error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/** What a cadence will do, before it is saved: validation, plain-language summary and the next run times. */
+router.post('/schedules/preview-cadence', (req, res) => {
+  res.json({ success: true, data: previewCadence(req.body || {}, { jitterMaxSeconds: config.schedules.jitterMaxSeconds }) });
+});
+
+// Create / edit from the schedules UI. Same validation, limits and cadence rules as Nova's chat tools.
+const FORM_FIELDS = [
+  'name', 'description', 'channel', 'recipients', 'prompt', 'subject_template', 'message_template',
+  'timezone', 'cadence_type', 'cron_expression', 'fire_at', 'interval_days', 'run_at_local_time',
+  'day_of_month', 'run_at_hour_local', 'model', 'max_run_cost_usd', 'active',
+];
+
+function pickScheduleForm(body) {
+  const out = {};
+  for (const key of FORM_FIELDS) if (body && body[key] !== undefined) out[key] = body[key];
+  return out;
+}
+
+router.post('/schedules', async (req, res) => {
+  try {
+    if (!requireConversationTenant(req, res)) return;
+    const result = await executeMcpTool('scribe_create_schedule', {
+      ...pickScheduleForm(req.body),
+      engine: 'nova',
+      flow_type: 'scheduled_message',
+    });
+    if (!result?.success) return res.status(400).json({ success: false, error: result?.error || 'Could not create schedule' });
+    res.status(201).json({ success: true, data: result.data });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.patch('/schedules/:id', async (req, res) => {
+  try {
+    if (!requireConversationTenant(req, res)) return;
+    const result = await executeMcpTool('scribe_update_schedule', {
+      ...pickScheduleForm(req.body),
+      schedule_id: req.params.id,
+    });
+    if (!result?.success) {
+      const notFound = /not found/i.test(result?.error || '');
+      return res.status(notFound ? 404 : 400).json({ success: false, error: result?.error || 'Could not update schedule' });
+    }
+    res.json({ success: true, data: result.data, changed: result.changed, warnings: result.warnings });
+  } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -792,15 +879,31 @@ router.get('/schedules/:id', async (req, res) => {
     }))
       .sort({ generated_at: -1 })
       .limit(20);
+    const charges = await loadScheduleRunCharges(runs).catch(() => null);
     res.json({
       success: true,
       data: {
         schedule: scheduleDefinitionToApi(doc),
-        runs: runs.map(scheduleRunToApi),
+        runs: runs.map((r) => scheduleRunToApi(r, charges)),
       },
     });
   } catch (error) {
     console.error('❌ Get schedule error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.get('/schedules/:id/runs', async (req, res) => {
+  try {
+    const tenant = requireConversationTenant(req, res);
+    if (!tenant) return;
+    const owned = await ScheduleDefinition.findOne(scheduleActiveQuery(
+      scheduleOwnerFilter(tenant, { _id: req.params.id }),
+    )).select('_id');
+    if (!owned) return res.status(404).json({ success: false, error: 'Schedule not found' });
+    res.json({ success: true, ...(await listRunsPage(tenant, { definitionId: owned._id, query: req.query })) });
+  } catch (error) {
+    console.error('❌ List schedule runs error:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -819,7 +922,8 @@ router.get('/schedules/:id/runs/:runId', async (req, res) => {
       definition_id: owned._id,
     }));
     if (!run) return res.status(404).json({ success: false, error: 'Run not found' });
-    res.json({ success: true, data: scheduleRunDetailToApi(run) });
+    const charges = await loadScheduleRunCharges([run]).catch(() => null);
+    res.json({ success: true, data: scheduleRunDetailToApi(run, charges) });
   } catch (error) {
     console.error('❌ Get schedule run error:', error);
     res.status(500).json({ success: false, error: error.message });
@@ -851,7 +955,11 @@ router.post('/schedules/:id/resume', async (req, res) => {
     ));
     if (!doc) return res.status(404).json({ success: false, error: 'Schedule not found' });
     doc.active = true;
-    doc.next_run_at = isFlowRecipe(doc) ? computeFlowNextRunAt(doc) : computeNextRunAt(doc);
+    doc.retry_count = 0;
+    doc.consecutive_failures = 0;
+    doc.paused_reason = '';
+    doc.paused_at = null;
+    doc.next_run_at = computeScheduledNextRunAt(doc);
     await doc.save();
     res.json({ success: true, data: scheduleDefinitionToApi(doc) });
   } catch (error) {
@@ -875,6 +983,9 @@ router.post('/schedules/:id/run', async (req, res) => {
     });
     res.status(202).json({ success: true, data: scheduleRunDetailToApi(run) });
   } catch (error) {
+    if (error.code === 'run_in_progress') {
+      return res.status(409).json({ success: false, error: error.message, code: error.code });
+    }
     res.status(500).json({ success: false, error: error.message });
   }
 });

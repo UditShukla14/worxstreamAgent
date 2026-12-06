@@ -4,6 +4,7 @@
  */
 
 import { governanceCreditBlock } from '../billing/access.js';
+import { policyChecksEnabled } from '../policyChecks.js';
 import { Router } from 'express';
 import GovernancePolicy from '../models/GovernancePolicy.js';
 import GovernanceRule from '../models/GovernanceRule.js';
@@ -95,6 +96,7 @@ function runToApi(doc) {
     status: doc.status || 'error',
     totalDurationMs: doc.total_duration_ms || 0,
     totalTokens: doc.total_tokens || 0,
+    policyChecks: doc.policy_checks !== false,
     tags: [...(doc.tags || [])],
     tagStatus: doc.tag_status || '',
     tagNote: doc.tag_note || '',
@@ -697,6 +699,9 @@ router.post('/alerts/sweep', async (req, res, next) => {
   };
 
   try {
+    if (!policyChecksEnabled()) {
+      return res.status(409).json({ success: false, error: 'Policy checks are switched off.' });
+    }
     const blocked = await governanceCreditBlock(req.companyId);
     if (blocked) {
       return res.status(402).json({ success: false, code: 'GOVERNANCE_CREDIT_EXHAUSTED', error: blocked.message });

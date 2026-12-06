@@ -3,6 +3,8 @@
  */
 
 import { describeScheduleCadence, resolveFlowSteps } from './flowEngine.js';
+import { legacyToCron } from './cronSchedule.js';
+import LlmUsageEvent from '../../analytics/models/LlmUsageEvent.js';
 
 function activeQuery(filter) {
   return {
@@ -47,11 +49,22 @@ function definitionToApi(doc) {
     runAtHourUtc: doc.run_at_hour_utc ?? null,
     runAtLocalTime: doc.run_at_local_time ?? null,
     humanSummary: describeScheduleCadence(doc),
+    cronExpression: doc.cron_expression || null,
+    fireAt: doc.fire_at ? new Date(doc.fire_at).toISOString() : null,
+    /** The same cadence as cron, for older schedules (null when it cannot be expressed, e.g. every 3 days). */
+    cronEquivalent: doc.cron_expression ? null : (legacyToCron(doc)?.cron ?? null),
     runWindowStartUtc: doc.run_window_start_utc ?? null,
     runWindowEndUtc: doc.run_window_end_utc ?? null,
     dayOfMonth: doc.day_of_month ?? null,
     runAtHourLocal: doc.run_at_hour_local ?? null,
     active: Boolean(doc.active),
+    model: doc.model || '',
+    maxRunCostUsd: doc.max_run_cost_usd ?? null,
+    retryCount: doc.retry_count || 0,
+    consecutiveFailures: doc.consecutive_failures || 0,
+    lastError: doc.last_error || '',
+    pausedReason: doc.paused_reason || '',
+    pausedAt: doc.paused_at ? new Date(doc.paused_at).toISOString() : null,
     lastRunAt: doc.last_run_at ? new Date(doc.last_run_at).toISOString() : null,
     nextRunAt: doc.next_run_at ? new Date(doc.next_run_at).toISOString() : null,
     updatedAt: (doc.updated_at || doc.created_at || new Date()).toISOString(),
@@ -88,8 +101,38 @@ function deliveryToApi(doc) {
   };
 }
 
-function runToApi(doc) {
+function runConversationId(doc) {
+  return `schedule:${doc.definition_id}:${doc._id}`;
+}
+
+/**
+ * What each run was charged to the company, keyed by run id. Customer-safe: billable dollars only,
+ * never Anthropic cost or margin. One aggregate for the whole page of runs.
+ * @returns {Promise<Map<string, number>>}
+ */
+async function loadRunCharges(runs) {
+  const list = Array.isArray(runs) ? runs : [];
+  if (list.length === 0) return new Map();
+  const byConversation = new Map(list.map((run) => [runConversationId(run), String(run._id)]));
+  const rows = await LlmUsageEvent.aggregate([
+    { $match: {
+      company_id: String(list[0].company_id),
+      conversation_id: { $in: [...byConversation.keys()] },
+    } },
+    { $group: {
+      _id: '$conversation_id',
+      charged: { $sum: { $ifNull: ['$billable_usd', '$cost_usd'] } },
+    } },
+  ]);
+  return new Map(rows.map((row) => [byConversation.get(row._id), Math.round(row.charged * 1e6) / 1e6]));
+}
+
+function runToApi(doc, charges = null) {
   return {
+    needsInputQuestion: doc.needs_input_question || '',
+    skipReason: doc.skip_reason || '',
+    dueAt: doc.due_at ? new Date(doc.due_at).toISOString() : null,
+    chargedUsd: charges?.has(String(doc._id)) ? charges.get(String(doc._id)) : null,
     id: String(doc._id),
     companyId: String(doc.company_id),
     definitionId: String(doc.definition_id),
@@ -114,9 +157,9 @@ function runToApi(doc) {
   };
 }
 
-function runDetailToApi(doc) {
+function runDetailToApi(doc, charges = null) {
   return {
-    ...runToApi(doc),
+    ...runToApi(doc, charges),
     errorStack: doc.error_stack || '',
     rows: (doc.rows || []).map((row) => ({
       entityType: row.entity_type,
@@ -133,5 +176,6 @@ export {
   definitionToApi,
   runToApi,
   runDetailToApi,
+  loadRunCharges,
   activeQuery,
 };

@@ -7,6 +7,8 @@ import ProcessedEvent from '../models/ProcessedEvent.js';
 import PipelineRun from '../models/PipelineRun.js';
 import { startPipelineInBackground } from './runner.js';
 import { getPipelineForEvent, normalizeEventType } from './pipelineConfig.js';
+import { shouldTagEvent } from './estimateTags.js';
+import { policyChecksEnabled } from '../policyChecks.js';
 
 /**
  * @param {object} input
@@ -38,7 +40,8 @@ export async function acceptGovernanceEvent(input) {
   const eventId = input?.event_id != null && String(input.event_id).trim()
     ? String(input.event_id).trim()
     : `evt_${randomUUID()}`;
-  const pipeline = getPipelineForEvent(eventType);
+  // With policy checks off, only events that get tagged have anything to do.
+  const pipeline = policyChecksEnabled() || shouldTagEvent(eventType) ? getPipelineForEvent(eventType) : [];
 
   const event = {
     event_type: eventType,

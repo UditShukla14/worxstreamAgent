@@ -6,10 +6,14 @@
  */
 
 import { callWorxstreamAPI } from '../../services/httpClient.js';
-import { getWorxstreamContext } from '../../config/index.js';
-import { runWithRequestContext } from '../../request/requestContext.js';
-import { readEnvApiToken } from '../../utils/worxstreamCredentials.js';
+import { nextCronRun, describeCron, describeOnce, jitterSecondsFor } from './cronSchedule.js';
+import { getWorxstreamContext, config } from '../../config/index.js';
 import ScheduleRun from '../models/ScheduleRun.js';
+import {
+  queueBackgroundRun,
+  upsertProgressStep,
+  withDefinitionCredentials,
+} from './runner.js';
 import { publishNotification } from '../../services/notificationHub.js';
 import { executeMcpTool } from '../../mcp/server.js';
 import {
@@ -408,6 +412,7 @@ export function normalizeCadenceType(raw) {
   const cadence = String(raw || 'interval').toLowerCase().trim();
   if (cadence === 'monthly') return 'monthly';
   if (cadence === 'hourly') return 'hourly';
+  if (cadence === 'cron' || cadence === 'once' || cadence === 'manual') return cadence;
   return 'interval';
 }
 
@@ -503,6 +508,18 @@ export function computeFlowNextRunAt(definition, fromDate = new Date()) {
   const cadence = normalizeCadenceType(
     definition.cadence_type || definition.flow?.cadence_type || 'interval',
   );
+  if (cadence === 'cron') {
+    return nextCronRun(
+      definition.cron_expression ?? definition.flow?.cron_expression,
+      String(definition.timezone || definition.flow?.timezone || 'UTC'),
+      fromDate,
+    );
+  }
+  if (cadence === 'once') {
+    const at = definition.fire_at ? new Date(definition.fire_at) : null;
+    return at && at > fromDate ? at : null;
+  }
+  if (cadence === 'manual') return null;
   if (cadence === 'monthly') {
     return computeMonthlyNextRunAt(definition, fromDate);
   }
@@ -536,6 +553,18 @@ export function computeFlowNextRunAt(definition, fromDate = new Date()) {
   return anchor;
 }
 
+/**
+ * The next run as it is actually scheduled: the cadence slot plus this schedule's stable jitter.
+ * One-time and manual schedules are exact. Use this wherever next_run_at is stored.
+ */
+export function computeScheduledNextRunAt(definition, fromDate = new Date(), maxJitterSeconds = config.schedules?.jitterMaxSeconds ?? 0) {
+  const next = computeFlowNextRunAt(definition, fromDate);
+  if (!next) return next;
+  const cadence = normalizeCadenceType(definition.cadence_type || definition.flow?.cadence_type);
+  if (cadence === 'once' || cadence === 'manual') return next;
+  return new Date(next.getTime() + jitterSecondsFor(definition._id, maxJitterSeconds) * 1000);
+}
+
 /** 'HH:MM' (24h) -> { hour, minute } or null. */
 export function parseLocalTime(raw) {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(raw ?? '').trim());
@@ -555,6 +584,9 @@ function formatClock(hour, minute) {
 export function describeScheduleCadence(definition) {
   const cadence = normalizeCadenceType(definition.cadence_type || definition.flow?.cadence_type);
   const tz = String(definition.timezone || definition.flow?.timezone || 'UTC');
+  if (cadence === 'cron') return describeCron(definition.cron_expression, tz);
+  if (cadence === 'once') return describeOnce(definition.fire_at, tz);
+  if (cadence === 'manual') return 'Manual only (runs when you start it)';
   if (cadence === 'hourly') {
     const start = definition.run_window_start_utc ?? 0;
     const end = definition.run_window_end_utc ?? 23;
@@ -738,45 +770,6 @@ async function deliverToRecipients({ channel, recipients, subject, body }) {
   };
 }
 
-const runSaveQueues = new WeakMap();
-
-function enqueueRunMutation(run, mutate) {
-  const previous = runSaveQueues.get(run) || Promise.resolve();
-  const next = previous.then(async () => {
-    await mutate();
-  });
-  runSaveQueues.set(run, next.catch(() => {}));
-  return next;
-}
-
-function applyProgressStep(run, { key, label, status, detail, phase, output_summary }) {
-  if (!run.progress?.steps) {
-    run.progress = { phase: 'starting', steps: [] };
-  }
-  const steps = run.progress.steps;
-  const index = steps.findIndex((step) => step.key === key);
-  const next = {
-    key,
-    label: label ?? (index >= 0 ? steps[index].label : key),
-    status,
-    detail: detail ?? (index >= 0 ? steps[index].detail : ''),
-    output_summary: output_summary !== undefined
-      ? output_summary
-      : (index >= 0 ? steps[index].output_summary : undefined),
-    at: new Date(),
-  };
-  if (index >= 0) steps[index] = next;
-  else steps.push(next);
-  if (phase) run.progress.phase = phase;
-  run.markModified('progress');
-}
-
-async function upsertProgressStep(run, update) {
-  return enqueueRunMutation(run, async () => {
-    applyProgressStep(run, update);
-    await run.save();
-  });
-}
 
 function buildInitialFlowProgress(channel, processSteps = []) {
   const composeLabel = channel === 'sms' ? 'Compose SMS' : 'Compose email';
@@ -913,6 +906,7 @@ export async function createPendingFlowRun(definition, meta = {}) {
     flow_type: definition.flow_type,
     conversation_id: definition.conversation_id || null,
     trigger: meta.trigger === 'scheduled' ? 'scheduled' : 'manual',
+    due_at: meta.dueAt instanceof Date ? meta.dueAt : null,
     period_start: periodStart,
     period_end: periodEnd,
     status: 'running',
@@ -1132,16 +1126,38 @@ export async function fillFlowRun(definition, run) {
             timeZone,
             recipients,
           });
+          run.conversation_id = novaResult.conversationId;
+          if (novaResult.needsInput) {
+            run.status = 'needs_input';
+            run.needs_input_question = novaResult.question;
+            run.delivery = {
+              channel,
+              to: recipients,
+              subject: flow.subject_template || flow.subject || name,
+              status: 'skipped',
+              provider_id: '',
+              detail: 'Waiting for your input; nothing was sent',
+            };
+            run.markModified('delivery');
+            await upsertProgressStep(run, {
+              key: step.key,
+              status: 'warn',
+              detail: 'Nova needs input before it can finish',
+              output_summary: { question: novaResult.question, conversation_id: novaResult.conversationId },
+            });
+            continue;
+          }
           novaAgentText = novaResult.response;
           novaToolsUsed = novaResult.toolsUsed;
-          run.conversation_id = novaResult.conversationId;
           run.delivery = {
             channel,
             to: recipients,
             subject: flow.subject_template || flow.subject || name,
-            status: 'sent',
+            status: novaResult.delivered ? 'sent' : 'skipped',
             provider_id: '',
-            detail: 'Delivered by Nova send tool',
+            detail: novaResult.delivered
+              ? `Delivered by Nova send tool (${novaResult.sentCount} message${novaResult.sentCount === 1 ? '' : 's'})`
+              : 'Nothing was sent: Nova found nothing to report',
           };
           run.markModified('delivery');
           await upsertProgressStep(run, {
@@ -1380,11 +1396,26 @@ export async function fillFlowRun(definition, run) {
       phase: 'done',
     });
 
+    if (run.status === 'needs_input') {
+      void publishNotification({
+        companyId,
+        userId,
+        type: 'agent.schedule_needs_input',
+        title: `${name} needs your input`,
+        body: String(run.needs_input_question || '').slice(0, 300),
+        data: { runId: String(run._id || ''), channel, conversationId: run.conversation_id },
+        idempotencyKey: `schedule-run:${run._id}`,
+      });
+      return run;
+    }
+
     void publishNotification({
       companyId,
       userId,
       type: 'agent.schedule_result',
-      title: `${name} ${run.status === 'partial' ? 'partly sent' : 'sent'}`,
+      title: run.delivery?.status === 'skipped'
+        ? `${name}: nothing to report`
+        : `${name} ${run.status === 'partial' ? 'partly sent' : 'sent'}`,
       body: `Your scheduled ${channel} "${name}" ran on ${dateLabel}.`,
       data: { runId: String(run._id || ''), channel },
       idempotencyKey: `schedule-run:${run._id}`,
@@ -1417,25 +1448,6 @@ export async function fillFlowRun(definition, run) {
   }
 }
 
-async function withDefinitionCredentials(definition, options, fn) {
-  const apiToken = String(options.apiToken || readEnvApiToken() || '').trim();
-  if (!apiToken) {
-    throw new Error(
-      'WORXSTREAM_API_TOKEN (or options.apiToken) is required for Scribe schedule runs.',
-    );
-  }
-  return runWithRequestContext(
-    {
-      companyId: String(definition.company_id),
-      userId: String(options.userId || definition.user_id || ''),
-      apiToken,
-      // A scheduled tick is a fresh evaluation of the frozen process. Tool
-      // adapters may use this flag to bypass interactive-read caches.
-      freshData: true,
-    },
-    fn,
-  );
-}
 
 export async function executeFlowRecipe(definition, options = {}) {
   assertSupportedFlow(definition);
@@ -1443,6 +1455,7 @@ export async function executeFlowRecipe(definition, options = {}) {
     companyId: definition.company_id,
     userId: definition.user_id,
     trigger: options.trigger === 'scheduled' ? 'scheduled' : 'manual',
+    dueAt: options.dueAt,
   });
 
   try {
@@ -1455,58 +1468,23 @@ export async function executeFlowRecipe(definition, options = {}) {
       run.finished_at = new Date();
       await run.save().catch(() => {});
     }
-    definition.next_run_at = new Date(Date.now() + 60 * 60 * 1000);
-    await definition.save().catch(() => {});
+    // next_run_at is decided by the scheduler (scheduleOutcome.js); a failed run never reschedules itself.
     throw error;
   }
 
+  // Cadence is advanced by the scheduler for scheduled runs; a manual run leaves the schedule alone.
   definition.last_run_at = new Date();
-  definition.next_run_at = computeFlowNextRunAt(definition, new Date());
   await definition.save();
   return run;
 }
 
 export async function queueFlowRecipe(definition, options = {}) {
-  const companyId = String(options.companyId || definition.company_id);
-  if (String(definition.company_id) !== companyId) {
-    throw new Error('Schedule does not belong to this company.');
-  }
-  assertSupportedFlow(definition);
-  const run = await createPendingFlowRun(definition, {
-    companyId,
-    userId: options.userId || definition.user_id,
-    trigger: options.trigger === 'scheduled' ? 'scheduled' : 'manual',
+  return queueBackgroundRun({
+    definition,
+    options,
+    createRun: (meta) => createPendingFlowRun(definition, { ...meta, dueAt: options.dueAt }),
+    fill: (run) => fillFlowRun(definition, run),
   });
-
-  setImmediate(() => {
-    withDefinitionCredentials(definition, options, async () => {
-      await fillFlowRun(definition, run);
-      definition.last_run_at = new Date();
-      definition.next_run_at = computeFlowNextRunAt(definition, new Date());
-      await definition.save();
-    }).catch(async (error) => {
-      console.error(
-        `❌ Flow run failed (${definition.name}):`,
-        error instanceof Error ? error.message : error,
-      );
-      if (run.status === 'running') {
-        run.status = 'error';
-        run.error_message = error instanceof Error ? error.message : String(error);
-        run.error_stack = error instanceof Error ? (error.stack || '') : '';
-        run.finished_at = new Date();
-        await upsertProgressStep(run, {
-          key: 'finalize',
-          status: 'error',
-          detail: run.error_message,
-          phase: 'done',
-        }).catch(() => {});
-      }
-      definition.next_run_at = new Date(Date.now() + 60 * 60 * 1000);
-      await definition.save().catch(() => {});
-    });
-  });
-
-  return run;
 }
 
 export {

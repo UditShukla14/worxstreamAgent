@@ -11,24 +11,28 @@ import { getRequestTimezone } from '../../request/requestContext.js';
 import ScheduleDefinition from '../models/ScheduleDefinition.js';
 import ScheduleRun from '../models/ScheduleRun.js';
 import {
-  computeNextRunAt,
   queueScheduleDefinition,
 } from '../schedules/engine.js';
 import {
   MAX_ACTIVE_FLOW_SCHEDULES,
   SUPPORTED_FLOW_TYPES,
   computeFlowNextRunAt,
+  computeScheduledNextRunAt,
   describeScheduleCadence,
   parseLocalTime,
   isFlowRecipe,
   normalizeCadenceType,
 } from '../schedules/flowEngine.js';
+import { validateCadenceInput } from '../schedules/cronSchedule.js';
+import { validateRunSettings } from '../schedules/scheduleSettings.js';
+import { resolveMarkupRate } from '../../analytics/novaWallet.js';
 import { isE164 } from '../../services/telnyxClient.js';
 import {
   activeQuery,
   definitionToApi,
   runDetailToApi,
   runToApi,
+  loadRunCharges,
 } from '../schedules/presenters.js';
 
 function asText(payload) {
@@ -111,7 +115,37 @@ function clampUtcHour(value, fallback) {
   return Math.min(23, Math.max(0, Math.round(hour)));
 }
 
+/** Cadence fields for the new cron / one-time / manual schedules; null when the request is the older kind. */
+function buildExtendedCadenceFields(input, flow, cloneSource = null) {
+  const type = input.cron_expression != null ? 'cron'
+    : input.fire_at != null ? 'once'
+      : normalizeCadenceType(input.cadence_type ?? cloneSource?.cadence_type ?? flow.cadence_type ?? 'interval');
+  if (type !== 'cron' && type !== 'once' && type !== 'manual') return null;
+  flow.cadence_type = type;
+  return {
+    cadence_type: type,
+    cron_expression: type === 'cron'
+      ? String(input.cron_expression ?? cloneSource?.cron_expression ?? '').trim()
+      : null,
+    fire_at: type === 'once' ? new Date(input.fire_at ?? cloneSource?.fire_at) : null,
+    interval_days: null,
+    run_at_hour_utc: null,
+    run_at_local_time: null,
+    day_of_month: null,
+    run_at_hour_local: null,
+    run_window_start_utc: null,
+    run_window_end_utc: null,
+    timezone: flow.timezone,
+  };
+}
+
 function buildCadenceFields(input, flow, cloneSource = null) {
+  const extended = buildExtendedCadenceFields(input, flow, cloneSource);
+  if (extended) return extended;
+  return { ...buildLegacyCadenceFields(input, flow, cloneSource), cron_expression: null, fire_at: null };
+}
+
+function buildLegacyCadenceFields(input, flow, cloneSource = null) {
   const cadence_type = normalizeCadenceType(
     input.cadence_type ?? cloneSource?.cadence_type ?? flow.cadence_type ?? 'interval',
   );
@@ -372,9 +406,25 @@ export function registerScribeTools() {
         data_source: z.string().optional().describe('Legacy: invoice_report'),
         timezone: z.string().optional().describe('IANA timezone, e.g. America/New_York'),
         cadence_type: z
-          .enum(['interval', 'monthly', 'hourly'])
+          .enum(['interval', 'monthly', 'hourly', 'cron', 'once', 'manual'])
           .optional()
-          .describe('interval (default), monthly, or hourly'),
+          .describe('PREFERRED: set cron_expression (recurring) or fire_at (one time) and leave this out. interval (default), monthly, hourly, cron, once, or manual (only runs when started by hand).'),
+        model: z
+          .string()
+          .optional()
+          .describe('Optional: pin the model for this schedule\'s runs (exact id, e.g. a cheaper Haiku for a simple brief). Leave out to use the platform default; "" clears it.'),
+        max_run_cost_usd: z
+          .number()
+          .optional()
+          .describe('Optional: most ONE run may cost the company, in USD charged. The run stops when it reaches this. 0 removes the cap.'),
+        cron_expression: z
+          .string()
+          .optional()
+          .describe('Recurring schedule as a 5-field cron in the schedule timezone (NOT UTC), e.g. "0 9 * * 1-5" = weekdays 9:00 AM, "30 8 * * 1" = Mondays 8:30 AM, "0 7 1 * *" = 1st of each month 7:00 AM. Minimum interval 15 minutes.'),
+        fire_at: z
+          .string()
+          .optional()
+          .describe('One-time run: ISO 8601 timestamp WITH timezone offset, e.g. "2026-12-10T15:00:00-05:00". Runs once, then the schedule switches itself off. Never use cron for a one-time task.'),
         interval_days: z.number().optional().describe('When cadence_type=interval: every N days'),
         run_at_local_time: z
           .string()
@@ -425,6 +475,15 @@ export function registerScribeTools() {
       const sourceFlow = cloneSource?.flow && typeof cloneSource.flow === 'object'
         ? cloneSource.flow
         : {};
+      const cadenceError = validateCadenceInput({
+        cadence_type: input.cadence_type,
+        cron_expression: input.cron_expression,
+        fire_at: input.fire_at,
+        timezone: input.timezone ?? cloneSource?.timezone ?? sourceFlow.timezone ?? getRequestTimezone(),
+      });
+      if (cadenceError) return asText({ success: false, error: cadenceError });
+      const settingsError = validateRunSettings(input, { markupRate: await resolveMarkupRate(companyId) });
+      if (settingsError) return asText({ success: false, error: settingsError });
       const flow = buildFlow({
         ...sourceFlow,
         ...input,
@@ -480,10 +539,17 @@ export function registerScribeTools() {
         conversation_id: input.conversation_id ? String(input.conversation_id) : null,
         flow_type: flowType === 'sales_email_briefing' ? 'scheduled_message' : flowType,
         flow,
+        model: String(input.model ?? cloneSource?.model ?? '').trim(),
+        max_run_cost_usd: Number(input.max_run_cost_usd ?? cloneSource?.max_run_cost_usd) > 0
+          ? Number(input.max_run_cost_usd ?? cloneSource?.max_run_cost_usd)
+          : null,
         ...cadenceFields,
         active,
         next_run_at: computeFlowNextRunAt(cadenceFields),
       });
+      // The jitter is derived from the document id, which only exists now.
+      doc.next_run_at = computeScheduledNextRunAt(doc);
+      await doc.save();
 
       return asText({
         success: true,
@@ -583,9 +649,11 @@ export function registerScribeTools() {
         }
       }
       doc.active = true;
-      doc.next_run_at = isFlowRecipe(doc)
-        ? computeFlowNextRunAt(doc)
-        : computeNextRunAt(doc);
+      doc.retry_count = 0;
+      doc.consecutive_failures = 0;
+      doc.paused_reason = '';
+      doc.paused_at = null;
+      doc.next_run_at = computeScheduledNextRunAt(doc);
       await doc.save();
       return asText({ success: true, data: definitionToApi(doc) });
     },
@@ -638,7 +706,11 @@ export function registerScribeTools() {
         scope: z.string().optional(),
         data_source: z.string().optional(),
         timezone: z.string().optional(),
-        cadence_type: z.enum(['interval', 'monthly', 'hourly']).optional(),
+        cadence_type: z.enum(['interval', 'monthly', 'hourly', 'cron', 'once', 'manual']).optional(),
+        model: z.string().optional().describe('Pin the model for this schedule\'s runs (exact id). "" clears it.'),
+        max_run_cost_usd: z.number().optional().describe('Most ONE run may cost, in USD charged. 0 removes the cap.'),
+        cron_expression: z.string().optional().describe('5-field cron in the schedule timezone, e.g. "0 9 * * 1-5". Switches the schedule to cron.'),
+        fire_at: z.string().optional().describe('One-time run: ISO 8601 with timezone offset. Switches the schedule to one-time.'),
         interval_days: z.number().optional(),
         run_at_local_time: z
           .string()
@@ -761,7 +833,22 @@ export function registerScribeTools() {
           error: 'A recurring Nova schedule requires the saved user intent or legacy periods/metrics.',
         });
       }
+      const cadenceError = validateCadenceInput({
+        cadence_type: input.cadence_type,
+        cron_expression: input.cron_expression ?? (input.cadence_type === 'cron' ? doc.cron_expression : undefined),
+        fire_at: input.fire_at ?? (input.cadence_type === 'once' && doc.fire_at ? doc.fire_at.toISOString() : undefined),
+        timezone: input.timezone ?? doc.timezone,
+      });
+      if (cadenceError) return asText({ success: false, error: cadenceError });
+      const settingsError = validateRunSettings(input, { markupRate: await resolveMarkupRate(doc.company_id) });
+      if (settingsError) return asText({ success: false, error: settingsError });
+      if (input.model != null) doc.model = String(input.model).trim();
+      if (input.max_run_cost_usd != null) {
+        doc.max_run_cost_usd = Number(input.max_run_cost_usd) > 0 ? Number(input.max_run_cost_usd) : null;
+      }
       const cadenceInputChanged = input.cadence_type != null
+        || input.cron_expression != null
+        || input.fire_at != null
         || input.interval_days != null
         || input.run_at_hour_utc != null
         || input.run_at_local_time != null
@@ -774,6 +861,8 @@ export function registerScribeTools() {
         const cadenceFields = buildCadenceFields(
           {
             cadence_type: input.cadence_type ?? doc.cadence_type,
+            cron_expression: input.cron_expression,
+            fire_at: input.fire_at,
             interval_days: input.interval_days,
             run_at_hour_utc: input.run_at_hour_utc,
             run_at_local_time: input.run_at_local_time,
@@ -785,6 +874,8 @@ export function registerScribeTools() {
           flow,
           {
             cadence_type: doc.cadence_type,
+            cron_expression: doc.cron_expression,
+            fire_at: doc.fire_at,
             interval_days: doc.interval_days,
             run_at_hour_utc: doc.run_at_hour_utc,
             run_at_local_time: doc.run_at_local_time,
@@ -795,18 +886,25 @@ export function registerScribeTools() {
           },
         );
         Object.assign(doc, cadenceFields);
+        // A new time re-arms a schedule that switched itself off (a one-time run that already fired).
+        if (input.fire_at != null && input.active == null) {
+          doc.active = true;
+          doc.paused_reason = '';
+          doc.paused_at = null;
+          doc.consecutive_failures = 0;
+        }
       }
 
       doc.flow = flow;
       doc.markModified('flow');
       // A changed timezone on a local-time schedule must move the run; a bare local time needs a timezone.
-      doc.next_run_at = computeFlowNextRunAt(doc);
+      doc.next_run_at = computeScheduledNextRunAt(doc);
       await doc.save();
 
       // Report what actually changed, from the saved document, so the model never claims more than was stored.
       const after = definitionToApi(doc);
       const fields = [
-        'name', 'description', 'active', 'timezone', 'cadenceType', 'intervalDays',
+        'name', 'description', 'active', 'timezone', 'model', 'maxRunCostUsd', 'cadenceType', 'cronExpression', 'fireAt', 'intervalDays',
         'runAtLocalTime', 'runAtHourUtc', 'runWindowStartUtc', 'runWindowEndUtc',
         'dayOfMonth', 'runAtHourLocal', 'nextRunAt',
       ];
@@ -857,11 +955,17 @@ export function registerScribeTools() {
         ownerFilter(companyId, userId, { _id: schedule_id }),
       ));
       if (!doc) return asText({ success: false, error: 'Schedule not found' });
-      const run = await queueScheduleDefinition(doc, {
-        companyId: String(companyId),
-        userId: String(userId),
-        trigger: 'manual',
-      });
+      let run;
+      try {
+        run = await queueScheduleDefinition(doc, {
+          companyId: String(companyId),
+          userId: String(userId),
+          trigger: 'manual',
+        });
+      } catch (error) {
+        if (error.code === 'run_in_progress') return asText({ success: false, error: error.message });
+        throw error;
+      }
       return asText({
         success: true,
         message: 'Run queued. Use scribe_get_schedule_run with the run id for status.',
@@ -878,7 +982,7 @@ export function registerScribeTools() {
         'List Mongo run logs for this user\'s schedules. Includes status, steps, errors.',
       inputSchema: {
         schedule_id: z.string().optional().describe('Filter by schedule id'),
-        status: z.enum(['running', 'completed', 'error', 'partial']).optional(),
+        status: z.enum(['running', 'completed', 'error', 'partial', 'needs_input', 'skipped']).optional(),
         limit: z.number().optional().describe('Max rows (default 20)'),
       },
       capabilities: { domain: 'scribe', action: 'list', safety: 'read' },
@@ -907,10 +1011,11 @@ export function registerScribeTools() {
       const rows = await ScheduleRun.find(activeQuery(base))
         .sort({ generated_at: -1 })
         .limit(limit);
+      const charges = await loadRunCharges(rows).catch(() => null);
       return asText({
         success: true,
         count: rows.length,
-        data: rows.map(runToApi),
+        data: rows.map((r) => runToApi(r, charges)),
       });
     },
   );

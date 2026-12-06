@@ -44,7 +44,7 @@ const scheduleRunSchema = new mongoose.Schema({
   period_end: { type: Date, required: true },
   status: {
     type: String,
-    enum: ['running', 'completed', 'error', 'partial'],
+    enum: ['running', 'completed', 'error', 'partial', 'needs_input', 'skipped'],
     default: 'running',
   },
   started_at: { type: Date, default: Date.now },
@@ -61,6 +61,11 @@ const scheduleRunSchema = new mongoose.Schema({
     phase: { type: String, default: 'starting' },
     steps: { type: [scheduleProgressStepSchema], default: [] },
   },
+  /** needs_input: the question Nova could not answer alone. skipped: why no run happened. */
+  needs_input_question: { type: String, default: '' },
+  skip_reason: { type: String, default: '' },
+  /** When this run was due (scheduled runs); lets the UI show late or skipped slots. */
+  due_at: { type: Date, default: null },
   error_message: { type: String, default: '' },
   error_stack: { type: String, default: '' },
   error_code: { type: String, default: '' },

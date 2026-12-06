@@ -346,11 +346,14 @@ export class BaseAgent {
     const historyLength = history.length;
     const messages = this._buildInitialMessages(message, context);
 
+    // Unattended scheduled runs bring their own (larger) budget; chat keeps the defaults.
     const maxSlices = Math.max(
       1,
-      Number.isFinite(config.coworker?.maxContinueSlices)
-        ? config.coworker.maxContinueSlices
-        : 3,
+      Number.isFinite(context._maxContinueSlices)
+        ? context._maxContinueSlices
+        : Number.isFinite(config.coworker?.maxContinueSlices)
+          ? config.coworker.maxContinueSlices
+          : 3,
     );
     const maxIterPerSlice = MAX_TOOL_ITERATIONS;
     const maxTotalRounds = maxSlices * maxIterPerSlice;
@@ -381,7 +384,9 @@ export class BaseAgent {
     let creditCapHit = false;
     // The turn stops at the lower of the per-turn cap and what the company still has in credit, so one long
     // tool loop cannot run far past an empty wallet.
-    const perTurnCap = Number(config.billing?.maxTurnCostUsd) || 0;
+    const perTurnCap = Number.isFinite(context._turnCostCapUsd)
+      ? context._turnCostCapUsd
+      : (Number(config.billing?.maxTurnCostUsd) || 0);
     let creditCap = null;
     try {
       creditCap = await getTurnCreditCapUsd(getWorxstreamContext().companyId);

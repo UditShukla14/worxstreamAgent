@@ -5,9 +5,12 @@
 
 import { callWorxstreamAPI } from '../../services/httpClient.js';
 import { getWorxstreamContext } from '../../config/index.js';
-import { runWithRequestContext } from '../../request/requestContext.js';
-import { readEnvApiToken } from '../../utils/worxstreamCredentials.js';
 import ScheduleRun from '../models/ScheduleRun.js';
+import {
+  queueBackgroundRun,
+  upsertProgressStep,
+  withDefinitionCredentials,
+} from './runner.js';
 import {
   buildRowSnapshot,
   evaluateReportCriteria,
@@ -34,43 +37,6 @@ function sleep(ms) {
   });
 }
 
-/** Serialize mongoose saves — parallel progress updates must not call save() concurrently. */
-const runSaveQueues = new WeakMap();
-
-function enqueueRunMutation(run, mutate) {
-  const previous = runSaveQueues.get(run) || Promise.resolve();
-  const next = previous.then(async () => {
-    await mutate();
-  });
-  runSaveQueues.set(run, next.catch(() => {}));
-  return next;
-}
-
-function applyProgressStep(run, { key, label, status, detail, phase }) {
-  if (!run.progress?.steps) {
-    run.progress = { phase: 'starting', steps: [] };
-  }
-  const steps = run.progress.steps;
-  const index = steps.findIndex((step) => step.key === key);
-  const next = {
-    key,
-    label: label ?? (index >= 0 ? steps[index].label : key),
-    status,
-    detail: detail ?? (index >= 0 ? steps[index].detail : ''),
-    at: new Date(),
-  };
-  if (index >= 0) steps[index] = next;
-  else steps.push(next);
-  if (phase) run.progress.phase = phase;
-  run.markModified('progress');
-}
-
-async function upsertProgressStep(run, update) {
-  return enqueueRunMutation(run, async () => {
-    applyProgressStep(run, update);
-    await run.save();
-  });
-}
 
 function peel(value) {
   let current = value;
@@ -542,38 +508,7 @@ export function computeCriteriaPeriod(definition, asOf = new Date()) {
   return { periodStart: start, periodEnd: end };
 }
 
-export function computeNextRunAt(definition, fromDate = new Date()) {
-  const anchor = new Date(fromDate);
-  const hour = Number.isFinite(definition.run_at_hour_utc)
-    ? definition.run_at_hour_utc
-    : 23;
-  anchor.setUTCMinutes(0, 0, 0);
-  anchor.setUTCHours(hour, 59, 59, 0);
-  if (anchor <= fromDate) {
-    anchor.setUTCDate(anchor.getUTCDate() + Math.max(1, definition.interval_days || 1));
-  }
-  return anchor;
-}
 
-async function withDefinitionCredentials(definition, options, fn) {
-  const apiToken = String(options.apiToken || readEnvApiToken() || '').trim();
-  if (!apiToken) {
-    throw new Error(
-      'WORXSTREAM_API_TOKEN (or options.apiToken) is required for report runs.',
-    );
-  }
-  return runWithRequestContext(
-    {
-      companyId: String(definition.company_id),
-      userId: String(options.userId || definition.user_id || ''),
-      apiToken,
-      // Every scheduled execution must re-read live data. This flag is
-      // consumed by tool adapters that maintain interactive-read caches.
-      freshData: true,
-    },
-    fn,
-  );
-}
 
 /**
  * @param {import('../models/ScheduleDefinition.js').default} definition
@@ -614,7 +549,6 @@ export async function executeCriteriaSchedule(definition, options = {}) {
     throw error;
   }
   definition.last_run_at = new Date();
-  definition.next_run_at = computeNextRunAt(definition, new Date());
   await definition.save();
   return run;
 }
@@ -636,38 +570,10 @@ export async function queueCriteriaSchedule(definition, options = {}) {
     return queueFlowRecipe(definition, options);
   }
   const period = computeCriteriaPeriod(definition);
-  const companyId = String(options.companyId || definition.company_id);
-  if (String(definition.company_id) !== companyId) {
-    throw new Error('Report schedule does not belong to this company.');
-  }
-  const run = await createPendingScheduleRun(definition, period, {
-    companyId,
-    userId: options.userId || definition.user_id,
-    trigger: options.trigger === 'scheduled' ? 'scheduled' : 'manual',
+  return queueBackgroundRun({
+    definition,
+    options,
+    createRun: (meta) => createPendingScheduleRun(definition, period, meta),
+    fill: (run) => fillScheduleRun(definition, run, period),
   });
-
-  setImmediate(() => {
-    withDefinitionCredentials(definition, options, async () => {
-      await fillScheduleRun(definition, run, period);
-      definition.last_run_at = new Date();
-      definition.next_run_at = computeNextRunAt(definition, new Date());
-      await definition.save();
-    }).catch(async (error) => {
-      console.error(`❌ Report run failed (${definition.name}):`, error instanceof Error ? error.message : error);
-      if (run.status === 'running') {
-        run.status = 'error';
-        run.error_message = error instanceof Error ? error.message : String(error);
-        run.error_stack = error instanceof Error ? (error.stack || '') : '';
-        run.finished_at = new Date();
-        await upsertProgressStep(run, {
-          key: 'finalize',
-          status: 'error',
-          detail: run.error_message,
-          phase: 'done',
-        }).catch(() => {});
-      }
-    });
-  });
-
-  return run;
 }

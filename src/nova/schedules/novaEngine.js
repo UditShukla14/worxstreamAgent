@@ -4,6 +4,19 @@
  */
 
 import { runCoworkerTurn } from '../agents/coworkerPipeline.js';
+import { config } from '../../config/index.js';
+import { scheduleError } from './scheduleOutcome.js';
+import { resolveMarkupRate } from '../../analytics/novaWallet.js';
+
+/**
+ * Provider-cost cap for one run: the platform limit, or the schedule's own cap if lower.
+ * The schedule's cap is in billable dollars (what the company is charged), so convert with the company markup.
+ */
+export function resolveRunCostCapUsd(definition, markupRate = 0, platformCap = config.schedules.maxRunCostUsd) {
+  const own = Number(definition?.max_run_cost_usd);
+  if (!Number.isFinite(own) || own <= 0) return platformCap;
+  return Math.min(platformCap, own / (1 + Math.max(0, markupRate)));
+}
 
 /**
  * True when this schedule should invoke Nova on each tick.
@@ -55,7 +68,11 @@ export function resolveNovaPrompt(flow = {}) {
   return String(flow.message_template || flow.message || '').trim();
 }
 
-/** The saved user intent, sent to a brand-new Nova conversation for this run. */
+/**
+ * What a scheduled run sends Nova: the saved task, exactly as written, plus ONE short delivery note built
+ * from the schedule's structured fields (channel, recipients, subject). The task always wins: if it asks for
+ * separate messages or other recipients, Nova follows the task.
+ */
 export function buildScheduledAgentMessage(
   prompt,
   {
@@ -67,27 +84,29 @@ export function buildScheduledAgentMessage(
 ) {
   const base = String(prompt || '').trim();
   const channelName = String(channel || 'email').toLowerCase();
-  const formatContract = channelName === 'sms'
-    ? [
-      'DELIVERY FORMAT: SMS',
-      'Return concise plain text only. No Markdown, HTML, tables, or long prose.',
-      'Lead with the most important totals and keep the message within 1,400 characters.',
-      `This is an authorized scheduled delivery. After retrieving the data, call send_sms exactly once to ${JSON.stringify(recipients[0] || '')}. Do not use draft_sms or wait for confirmation.`,
-    ]
-    : channelName === 'email'
-      ? [
-        'DELIVERY FORMAT: EMAIL',
-        `Create a complete, minimal HTML report body for "${name}". Return HTML only; do not use Markdown fences, conversational preamble, or continuation language.`,
-        'Use a white background, dark readable text, one subtle blue accent, compact accessible tables, and clear section headings. No gradients, colored panels, decorative icons, emojis, or repeated branding.',
-        'Finish the report in this response, keep it under 800 words, and never say that a previous response was truncated.',
-        `This is an authorized scheduled delivery. After retrieving the data, call send_email exactly once with mail_to ${JSON.stringify(recipients)}${subject ? ` and subject "${subject}"` : ''}.`,
-      ]
-      : [
-        `DELIVERY FORMAT: ${channelName.toUpperCase()}`,
-        'Return content formatted for the requested channel, without a conversational preamble.',
-        'Do not call a delivery tool; the scheduler will deliver the completed response.',
-      ];
-  return [base, '', ...formatContract].filter(Boolean).join('\n');
+  const to = JSON.stringify(recipients);
+  const nothing = 'If there is nothing to report, send nothing and say so in one sentence.';
+  let note;
+  if (channelName === 'sms') {
+    note = `Delivery (authorized, scheduled): send plain text, under 1,400 characters, with send_sms to ${JSON.stringify(recipients[0] || '')}; do not draft or ask for confirmation. ${nothing}`;
+  } else if (channelName === 'email') {
+    note = `Delivery (authorized, scheduled): send with send_email to ${to}${subject ? `, subject "${subject}"` : ''}, body as clean HTML. If the task names other recipients or asks for separate messages, follow the task and send each message once. ${nothing}`;
+  } else {
+    note = `Delivery: reply in a format suitable for ${channelName.toUpperCase()}; the scheduler delivers your reply. Schedule: "${name}".`;
+  }
+  return [base, '', '---', note].join('\n');
+}
+
+function needsInputResult(conversationId, result, question) {
+  return {
+    needsInput: true,
+    question: String(question).slice(0, 1000),
+    response: '',
+    conversationId: result?.conversation_id || conversationId,
+    toolsUsed: [],
+    delivered: false,
+    sentCount: 0,
+  };
 }
 
 export function novaScheduleSteps() {
@@ -114,6 +133,7 @@ export async function runNovaScheduleTurn({
     throw new Error('Nova schedule is missing flow.prompt');
   }
   const conversationId = `schedule:${definition._id}:${run._id}`;
+  const markupRate = await resolveMarkupRate(companyId || definition.company_id).catch(() => 0);
 
   const result = await runCoworkerTurn({
     message: buildScheduledAgentMessage(prompt, {
@@ -138,20 +158,37 @@ export async function runNovaScheduleTurn({
       freshConversation: true,
       oneToolAtATime: true,
       skipWriteConfirm: false,
+      // Unattended runs get their own, larger budget than a chat turn (see config.schedules).
+      maxContinueSlices: config.schedules.maxContinueSlices,
+      turnCostCapUsd: resolveRunCostCapUsd(definition, markupRate),
+      modelOverride: String(definition.model || '').trim() || undefined,
     },
   });
+  const sentCount = Array.isArray(result?.toolsUsed)
+    ? result.toolsUsed.filter((t) => (t?.name === 'send_email' || t?.name === 'send_sms') && t.success !== false).length
+    : 0;
 
+  // Nova needs a human (a question or a confirmation). Park the run as needs_input rather than failing it:
+  // a retry would ask the same thing again and cost the same again.
   if (result?.type === 'clarification') {
-    throw new Error('Nova asked for clarification during a scheduled run (not deliverable)');
+    return needsInputResult(conversationId, result, result.clarification?.question
+      || 'Nova needs you to clarify something before it can finish this scheduled task.');
   }
   if (result?.type === 'plan_clarify') {
-    throw new Error('Nova asked for plan confirmation during a scheduled run (not deliverable)');
+    return needsInputResult(conversationId, result, String(result.response || result.formattedText || '').trim()
+      || 'Nova needs you to confirm its plan before it can finish this scheduled task.');
   }
   if (result?.type === 'pending_confirmation') {
-    throw new Error('Nova requested write confirmation during a scheduled run (not deliverable)');
+    return needsInputResult(conversationId, result,
+      'Nova needs your approval before making a change. Open the conversation to review and approve it.');
   }
   if (result?.waiting_continue) {
-    throw new Error('Nova paused mid-task during a scheduled run (waiting_continue)');
+    // Retrying would redo the work from scratch (and re-send what already went out), so this is final.
+    throw scheduleError(
+      `Nova hit the run budget mid-task (waiting_continue); ${sentCount} message(s) were sent before it stopped. `
+      + 'Split the task into smaller schedules or raise SCHEDULE_MAX_RUN_COST_USD.',
+      sentCount > 0 ? 'partial_delivery' : 'budget_exceeded',
+    );
   }
 
   const response = String(
@@ -174,15 +211,14 @@ export async function runNovaScheduleTurn({
       && tool.success !== false
     ))
     : null;
-  if (!deliveryTool) {
-    throw new Error(`Nova completed without delivering the scheduled ${channel} message`);
-  }
-
+  // No send is a valid outcome ("nothing to report"): the run completes, recorded as not delivered,
+  // instead of failing and being retried (and paid for) again.
   return {
     response,
     conversationId: result?.conversation_id || conversationId,
     toolsUsed,
-    delivered: true,
+    delivered: Boolean(deliveryTool),
+    sentCount,
   };
 }
 

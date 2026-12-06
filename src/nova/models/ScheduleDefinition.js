@@ -58,9 +58,13 @@ const scheduleDefinitionSchema = new mongoose.Schema({
    */
   cadence_type: {
     type: String,
-    enum: ['interval', 'monthly', 'hourly'],
+    enum: ['interval', 'monthly', 'hourly', 'cron', 'once', 'manual'],
     default: 'interval',
   },
+  /** cadence_type=cron: 5-field cron in `timezone` (e.g. "0 9 * * 1-5"). */
+  cron_expression: { type: String, default: null },
+  /** cadence_type=once: the single moment this runs, after which the schedule switches itself off. */
+  fire_at: { type: Date, default: null },
   /** Used when cadence_type=interval. Null for hourly. */
   interval_days: { type: Number, default: 1, min: 1, max: 90 },
   /** Used when cadence_type=interval. Null for hourly. */
@@ -78,7 +82,18 @@ const scheduleDefinitionSchema = new mongoose.Schema({
   /** IANA timezone for flow recipes (period labels + monthly local hour). */
   timezone: { type: String, default: 'UTC' },
 
+  /** Optional model for this schedule's runs (a catalog id). Empty = the platform default. */
+  model: { type: String, default: '' },
+  /** Optional cap on what ONE run may cost the company, in billable USD. Null = the platform limit only. */
+  max_run_cost_usd: { type: Number, default: null, min: 0 },
   active: { type: Boolean, default: true },
+  /** Retries already used for the current period (reset on success / new period). */
+  retry_count: { type: Number, default: 0 },
+  /** Failed periods in a row; the schedule auto-pauses at the configured limit. */
+  consecutive_failures: { type: Number, default: 0 },
+  last_error: { type: String, default: '' },
+  paused_reason: { type: String, default: '' },
+  paused_at: { type: Date, default: null },
   last_run_at: { type: Date, default: null },
   next_run_at: { type: Date, default: null, index: true },
   deleted_at: { type: Date, default: null, index: true },

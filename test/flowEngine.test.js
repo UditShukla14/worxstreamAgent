@@ -53,12 +53,12 @@ describe('scheduled_message flow', () => {
     assert.deepEqual(steps.map((s) => s.type), ['nova_run']);
   });
 
-  it('preserves the frozen prompt and appends the channel delivery contract', () => {
+  it('preserves the frozen prompt and appends a short channel delivery note', () => {
     const prompt = 'Summarize today and month-to-date company sales';
     const message = buildScheduledAgentMessage(prompt, { channel: 'email' });
     assert.match(message, /^Summarize today and month-to-date company sales\n/);
-    assert.match(message, /DELIVERY FORMAT: EMAIL/);
-    assert.match(message, /Return HTML only/);
+    assert.match(message, /Delivery \(authorized, scheduled\): send with send_email/);
+    assert.match(message, /clean HTML/);
   });
 
   it('sends chat HTML reply as email body unchanged', () => {

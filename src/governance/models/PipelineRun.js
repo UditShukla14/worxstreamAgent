@@ -38,6 +38,8 @@ const pipelineRunSchema = new mongoose.Schema({
   status: { type: String, enum: ['pass', 'flagged', 'error', 'running', 'stopped'], default: 'running' },
   total_duration_ms: { type: Number, default: 0 },
   total_tokens: { type: Number, default: 0 },
+  /** False for runs made while policy checks were off (tags only). */
+  policy_checks: { type: Boolean, default: true },
   /** Aegis business tags for a new estimate. Shown in Control Tower only. */
   tags: { type: [String], default: [] },
   tag_status: { type: String, enum: ['', 'generated', 'none', 'skipped', 'error'], default: '' },

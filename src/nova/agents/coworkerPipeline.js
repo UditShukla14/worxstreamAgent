@@ -718,6 +718,10 @@ export async function runCoworkerTurn({
         _conversationContext: orchContextPrompt,
         _scheduledDelivery: options.scheduledDelivery === true,
         _oneToolAtATime: options.oneToolAtATime === true,
+        // A scheduled run may pin its own model for the main agent loop (chat leaves this unset).
+        ...(options.modelOverride ? { model: String(options.modelOverride) } : {}),
+        _maxContinueSlices: Number.isFinite(options.maxContinueSlices) ? options.maxContinueSlices : undefined,
+        _turnCostCapUsd: Number.isFinite(options.turnCostCapUsd) ? options.turnCostCapUsd : undefined,
         _abortSignal: options.abortSignal || null,
         // Live token streaming: SSE chat only (not Scribe), and not when the opt-in formatter rewrites the text.
         _streamText: options.streamFormatter === true && options.formatOutput !== true,

@@ -24,6 +24,8 @@ import {
 } from './contextBuilder.js';
 import { findingKey, parseGovernanceFindings, runStatusFromSteps } from './parseVerdict.js';
 import { hydrateSharedContext } from './hydrate.js';
+import { policyChecksEnabled } from '../policyChecks.js';
+import { runTagsOnly } from './tagsOnlyRun.js';
 import { generateEstimateTags, shouldTagEvent } from './estimateTags.js';
 import { runWithRequestContext } from '../../request/requestContext.js';
 import {
@@ -583,6 +585,7 @@ export async function evaluateGovernanceEvent({
  * }} event
  */
 export async function runPipeline(event) {
+  if (!policyChecksEnabled()) return runTagsOnly(event);
   const eventType = String(event.event_type || '').trim();
   const companyId = String(event.company_id);
   const eventId = String(event.event_id || `evt_${randomUUID()}`);

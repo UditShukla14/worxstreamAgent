@@ -132,6 +132,27 @@ export const config = {
       cacheReadPerMillion: parseFloat(process.env.ANTHROPIC_PRICE_CACHE_READ_PER_MTOK || '0.30'),
     },
   },
+  /** Scheduled (unattended) Nova runs: bigger budget than chat, bounded retries, auto-pause. */
+  schedules: {
+    /** Provider-cost hard stop for ONE scheduled run (chat uses billing.maxTurnCostUsd). */
+    maxRunCostUsd: parseFloat(process.env.SCHEDULE_MAX_RUN_COST_USD || '8'),
+    /** Continue slices (x tool iterations each) one scheduled run may use. */
+    maxContinueSlices: parseInt(process.env.SCHEDULE_CONTINUE_SLICES || '8', 10),
+    /** Retries of a failed scheduled run inside the same period (transient errors only). */
+    maxRetries: parseInt(process.env.SCHEDULE_MAX_RETRIES || '2', 10),
+    /** Minutes to wait before retry 1, 2, ... */
+    retryBackoffMinutes: (process.env.SCHEDULE_RETRY_BACKOFF_MIN || '10,45').split(',').map((n) => parseInt(n, 10)).filter(Number.isFinite),
+    /** Failed periods in a row before the schedule is paused and the owner notified. */
+    pauseAfterFailures: parseInt(process.env.SCHEDULE_PAUSE_AFTER_FAILURES || '3', 10),
+    /** Hourly schedules fire often, so they tolerate more failed runs in a row. */
+    pauseAfterFailuresHourly: parseInt(process.env.SCHEDULE_PAUSE_AFTER_FAILURES_HOURLY || '6', 10),
+    /** A claimed run that never reports back is released after this many minutes. */
+    leaseMinutes: parseInt(process.env.SCHEDULE_LEASE_MINUTES || '30', 10),
+    /** Recurring runs start up to this many seconds late (stable per schedule) so 9:00 schedules do not all fire at once. 0 = off. */
+    jitterMaxSeconds: Math.max(0, parseInt(process.env.SCHEDULE_JITTER_MAX_SECONDS || '900', 10) || 0),
+    /** Schedules executed in parallel by one scheduler tick. */
+    concurrency: parseInt(process.env.SCHEDULE_CONCURRENCY || '3', 10),
+  },
   billing: {
     /**
      * Markup on Anthropic cost charged to customers (0.2 = +20%). Applied PER EVENT at metering time
