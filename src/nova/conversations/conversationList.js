@@ -16,9 +16,15 @@ export function previewOf(firstUserMessage) {
   return text.substring(0, PREVIEW_LENGTH);
 }
 
+/** Conversations Nova opens for a scheduled run are named `schedule:<schedule>:<run>`. */
+export function kindOf(conversationId) {
+  return String(conversationId || '').startsWith('schedule:') ? 'scheduled' : 'chat';
+}
+
 export function toListItem(row) {
   return {
     conversation_id: row.conversation_id,
+    kind: kindOf(row.conversation_id),
     preview: previewOf(row.first_user_message),
     created_at: row.created_at,
     updated_at: row.updated_at,
