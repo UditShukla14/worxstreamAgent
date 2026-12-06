@@ -37,6 +37,7 @@ import {
   queueScheduleDefinition,
 } from '../schedules/engine.js';
 import { listSchedulesPage, listRunsPage, scheduleSummary } from '../schedules/scheduleQueries.js';
+import { listConversationsPage } from '../conversations/conversationList.js';
 import { previewCadence } from '../schedules/cronSchedule.js';
 import {
   MAX_ACTIVE_FLOW_SCHEDULES,
@@ -355,36 +356,8 @@ router.get('/conversations', async (req, res) => {
   try {
     const tenant = requireConversationTenant(req, res);
     if (!tenant) return;
-    const limitNum = Math.min(parseInt(req.query?.limit || '50', 10) || 50, 200);
-
-    const conversations = await Conversation.find({
-      company_id: tenant.company_id,
-      user_id: tenant.user_id,
-    })
-      .sort({ updated_at: -1 })
-      .limit(limitNum)
-      .select('conversation_id created_at updated_at messages')
-      .lean();
-
-    const conversationsList = conversations.map((conv) => {
-      const messages = conv.messages || [];
-      const firstUserMessage = messages.find((m) => m.role === 'user');
-      let preview = 'New conversation';
-      if (firstUserMessage) {
-        preview = typeof firstUserMessage.content === 'string'
-          ? firstUserMessage.content.substring(0, 100)
-          : JSON.stringify(firstUserMessage.content).substring(0, 100);
-      }
-      return {
-        conversation_id: conv.conversation_id,
-        preview,
-        created_at: conv.created_at,
-        updated_at: conv.updated_at,
-        message_count: messages.length,
-      };
-    });
-
-    res.json({ success: true, conversations: conversationsList });
+    const { conversations, pagination } = await listConversationsPage(tenant, req.query);
+    res.json({ success: true, conversations, pagination });
   } catch (error) {
     console.error('❌ Error fetching conversations list:', error);
     res.status(500).json({ success: false, error: error.message });
