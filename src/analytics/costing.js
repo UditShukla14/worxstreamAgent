@@ -13,6 +13,7 @@
 import { normalizeAnthropicUsage, computeUsageCostUsd } from './usageNormalize.js';
 import { resolveModelRatesDetailed } from './modelPricing.js';
 import { config } from '../config/index.js';
+import { WEB_SEARCH_USD_PER_REQUEST } from '../llm/webSearch.js';
 
 export const MICROS_PER_USD = 1_000_000;
 
@@ -36,13 +37,15 @@ export function computeEventCost({ model, responseModel = '', usage, markupRate 
   const inputHint = tokens.input_tokens + tokens.cache_creation_input_tokens + tokens.cache_read_input_tokens;
   const priced = resolveModelRatesDetailed(String(responseModel || model || ''), { inputTokens: inputHint });
   const usd = computeUsageCostUsd(tokens, priced.rates);
+  const webSearchRequests = Math.max(0, Number(usage?.server_tool_use?.web_search_requests) || 0);
 
   // tokens x ($/M) = micro-USD exactly; sum fractional parts, round once.
   const providerMicros = Math.round(
     tokens.input_tokens * priced.rates.inputPerMillion
     + tokens.output_tokens * priced.rates.outputPerMillion
     + tokens.cache_creation_input_tokens * priced.rates.cacheWritePerMillion
-    + tokens.cache_read_input_tokens * priced.rates.cacheReadPerMillion,
+    + tokens.cache_read_input_tokens * priced.rates.cacheReadPerMillion
+    + webSearchRequests * WEB_SEARCH_USD_PER_REQUEST * MICROS_PER_USD,
   );
   const rate = clampMarkup(markupRate ?? config.billing?.markupRate ?? 0);
   const billableMicros = Math.round(providerMicros * (1 + rate));
@@ -50,6 +53,7 @@ export function computeEventCost({ model, responseModel = '', usage, markupRate 
   return {
     tokens,
     components_usd: usd,
+    webSearchRequests,
     rates: priced.rates,
     estimated: priced.estimated,
     reason: priced.reason,

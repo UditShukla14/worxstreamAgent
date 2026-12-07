@@ -250,6 +250,12 @@ export const config = {
     specialistReserveTokens: parseInt(process.env.SPECIALIST_RESERVE_TOKENS || '4000', 10),
     specialistMessagesActive: parseInt(process.env.SPECIALIST_CONTEXT_MESSAGES_ACTIVE || '12', 10),
   },
+  webSearch: {
+    /** Server-wide kill switch for the composer's web search toggle. */
+    enabled: process.env.AGENT_WEB_SEARCH !== 'off',
+    /** Most searches one model call may run. */
+    maxUses: parseInt(process.env.AGENT_WEB_SEARCH_MAX_USES || '5', 10) || 5,
+  },
   agentRuntime: {
     /** Max chars of one tool result sent back to the model (full result is kept for UI widgets). */
     toolResultMaxChars: parseInt(process.env.AGENT_TOOL_RESULT_MAX_CHARS || '100000', 10),

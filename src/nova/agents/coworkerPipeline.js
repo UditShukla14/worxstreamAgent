@@ -2,6 +2,7 @@
  * Unified coworker turn pipeline — stream and JSON entry points share this spine.
  */
 
+import { WEB_SEARCH_PROMPT } from '../../llm/webSearch.js';
 import { stripJsonCodeFence } from '../../utils/jsonFence.js';
 import { randomUUID } from 'crypto';
 import { config } from '../../config/index.js';
@@ -466,7 +467,15 @@ export async function runCoworkerTurn({
     : await buildContextPrompt(ctxRef, { lastAssistantSnippet });
   const dateContext = getCurrentDateTimeContext(getRequestTimezone());
 
+  // Orchestrator only: the legacy specialists path has no web search.
+  const webSearch = options.webSearch === true
+    && config.webSearch.enabled
+    && config.coworker?.mode !== 'specialists'
+    && !options.agentKeys?.length
+    && options.mode !== 'specialists';
+
   const contextPrompt = [
+    webSearch ? WEB_SEARCH_PROMPT : '',
     dateContext,
     summaryBlock,
     prefsBlock,
@@ -723,6 +732,7 @@ export async function runCoworkerTurn({
         _maxContinueSlices: Number.isFinite(options.maxContinueSlices) ? options.maxContinueSlices : undefined,
         _turnCostCapUsd: Number.isFinite(options.turnCostCapUsd) ? options.turnCostCapUsd : undefined,
         _abortSignal: options.abortSignal || null,
+        _webSearch: webSearch,
         // Live token streaming: SSE chat only (not Scribe), and not when the opt-in formatter rewrites the text.
         _streamText: options.streamFormatter === true && options.formatOutput !== true,
         ...orchRunContext,

@@ -552,7 +552,7 @@ router.post('/stream', async (req, res) => {
   const requestId = randomUUID();
 
   try {
-    const { message, conversation_id, entity_refs } = req.body || {};
+    const { message, conversation_id, entity_refs, web_search } = req.body || {};
     if (!message) {
       return res.status(400).json({ success: false, error: 'message is required' });
     }
@@ -605,6 +605,7 @@ router.post('/stream', async (req, res) => {
         formatOutput: false,
         sseStreamRes: res,
         entityRefs: entity_refs,
+        webSearch: web_search === true,
         abortSignal: abortController.signal,
       },
     });

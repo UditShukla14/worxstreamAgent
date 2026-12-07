@@ -56,6 +56,8 @@ const llmUsageEventSchema = new mongoose.Schema(
     /** Could not attribute to a company/user (not billed to any wallet; visible for reconciliation). */
     unattributed: { type: Boolean, default: false },
     input_tokens: { type: Number, default: 0 },
+    /** Server-side web searches in this call; their fee is included in cost_usd. */
+    web_search_requests: { type: Number, default: 0 },
     output_tokens: { type: Number, default: 0 },
     cache_creation_input_tokens: { type: Number, default: 0 },
     cache_read_input_tokens: { type: Number, default: 0 },

@@ -329,7 +329,7 @@ export async function reconcileWithAnthropic({ from, to, apiKeyIds = [] } = {}) 
       ...(keyIds.length ? ['With API keys selected, Anthropic\'s dollars are those keys\' tokens priced at our price catalog (the cost report cannot be filtered by key). Our ledger is not split by key, so choose every key the agent and the mail service use.'] : []),
       'Priority Tier costs are not in the cost report.',
       'Today\'s numbers can lag a few minutes behind real usage.',
-      'Web search / code execution fees appear in Anthropic cost but not in per-call usage — they show as "under recorded".',
+      'Code execution fees appear in Anthropic cost but not in per-call usage — they show as "under recorded". Web search fees are recorded.',
     ],
   };
 }

@@ -57,7 +57,7 @@ export async function createMessage(params, meta = {}, requestOptions = undefine
  *   receives extended-thinking text as it streams, and a stop signal when each thinking block ends
  * @returns {Promise<{ text: string, message: import('@anthropic-ai/sdk').Anthropic.Message }>}
  */
-export async function streamMessage(params, meta = {}, onTextDelta = () => {}, requestOptions = undefined, thinking = undefined) {
+export async function streamMessage(params, meta = {}, onTextDelta = () => {}, requestOptions = undefined, thinking = undefined, onBlockStop = undefined) {
   const budget = getCreditBudget();
   const sent = budget ? fitCallToBudget(budget, params) : params;
   const stream = requestOptions ? client.messages.stream(sent, requestOptions) : client.messages.stream(sent);
@@ -75,6 +75,7 @@ export async function streamMessage(params, meta = {}, onTextDelta = () => {}, r
       } else if (event.type === 'content_block_stop' && blockTypes.get(event.index) === 'thinking') {
         thinking?.onStop?.(event.index);
       }
+      if (event.type === 'content_block_stop') onBlockStop?.(stream.currentMessage?.content?.[event.index]);
     }
     const message = await stream.finalMessage();
     const recorded = recordUsageAsync(

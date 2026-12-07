@@ -13,6 +13,13 @@ import { withPromptCaching } from '../../llm/promptCache.js';
 import { buildToolResultBlock, summarizeToolResult } from './toolResultContent.js';
 import { createDeltaCoalesceBuffer } from './streamSectionBuffer.js';
 import { isShopifyAnalyticsTool, modelFacingToolResult } from './shopifyAnalyticsPresentation.js';
+import {
+  webSearchTool,
+  joinTextBlocks,
+  dropUnansweredSearches,
+  collectCitations,
+  formatSources,
+} from '../../llm/webSearch.js';
 import { thinkingParamsFor, maxTokensWithThinking } from '../../llm/thinking.js';
 import { computeContextBudget, measuredInputTokens } from '../../utils/contextBudget.js';
 import { clearOldToolResults } from '../../utils/contextWindow.js';
@@ -339,7 +346,10 @@ export class BaseAgent {
    * @returns {Promise<{ rawText: string, toolsUsed: object[], toolResultPayloads: object[] }>}
    */
   async runWithEvents(message, context = {}, onEvent = () => {}) {
-    const tools = this.getTools();
+    const webSearch = context._webSearch === true;
+    const tools = webSearch ? [...this.getTools(), webSearchTool()] : this.getTools();
+    const citations = new Map();
+    let searched = false;
     const history = Array.isArray(context._conversationHistory)
       ? context._conversationHistory.filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
       : [];
@@ -496,6 +506,25 @@ export class BaseAgent {
           params.tool_choice = { type: 'auto' };
         }
 
+        // Searches run inside the model call, so they are reported block by block as the reply arrives.
+        const searchQueries = new Map();
+        const onSearchBlock = (block) => {
+          if (block?.type === 'server_tool_use' && block.name === 'web_search') {
+            searched = true;
+            searchQueries.set(block.id, block.input || {});
+            onEvent({ type: 'tool_use', id: block.id, tool: 'web_search', input: block.input || {} });
+          } else if (block?.type === 'web_search_tool_result') {
+            const ok = Array.isArray(block.content);
+            const result = ok ? { success: true } : { success: false, error: block.content?.error_code || 'Search failed' };
+            toolsUsed.push({ name: 'web_search', input: searchQueries.get(block.tool_use_id) || {}, ...result });
+            toolResultPayloads.push(result);
+            onEvent({
+              ...toolResultEvent({ id: block.tool_use_id, name: 'web_search' }, result, 0),
+              summary: ok ? `${block.content.length} result(s)` : result.error,
+            });
+          }
+        };
+
         let response;
         try {
           if (streamText) {
@@ -526,7 +555,7 @@ export class BaseAgent {
                 this._usageMeta(context),
                 (delta, blockIndex) => {
                   if (holdLiveText) return;
-                  if (roundEmitted && lastBlock != null && blockIndex !== lastBlock) flushBuf.push('\n');
+                  if (roundEmitted && lastBlock != null && blockIndex > lastBlock + 1) flushBuf.push('\n');
                   lastBlock = blockIndex;
                   roundEmitted = true;
                   flushBuf.push(delta);
@@ -544,6 +573,10 @@ export class BaseAgent {
                     onStop: endThinking,
                   }
                   : undefined,
+                (block) => {
+                  if (block?.type === 'server_tool_use' || block?.type === 'web_search_tool_result') flushBuf.flush();
+                  onSearchBlock(block);
+                },
               ));
             } finally {
               endThinking();
@@ -555,6 +588,7 @@ export class BaseAgent {
               this._usageMeta(context),
               signal ? { signal } : undefined,
             );
+            response.content?.forEach(onSearchBlock);
           }
         } catch (err) {
           if (isAbortError(err)) return abortedResult();
@@ -584,16 +618,23 @@ export class BaseAgent {
           });
         }
 
+        collectCitations(response.content, citations);
+
+        // A long search turn is handed back unfinished: send it as is and the model carries on.
+        if (response.stop_reason === 'pause_turn') {
+          messages.push({ role: 'assistant', content: response.content });
+          lastRawText = `${lastRawText}${joinTextBlocks(response.content)}`;
+          continue;
+        }
+
         const hasToolUse = response.content?.some((block) => block?.type === 'tool_use');
         if (response.stop_reason === 'max_tokens' && !hasToolUse) {
           console.log(`  ⚠️ [${this.name}] stop_reason=max_tokens — continuing…`);
-          if (response.content?.length) {
-            messages.push({ role: 'assistant', content: response.content });
+          const replay = dropUnansweredSearches(response.content);
+          if (replay.length) {
+            messages.push({ role: 'assistant', content: replay });
           }
-          const partial = (response.content || [])
-            .filter((b) => b.type === 'text')
-            .map((b) => b.text)
-            .join('\n');
+          const partial = joinTextBlocks(response.content);
           if (partial) lastRawText = `${lastRawText}${partial}`;
           messages.push({ role: 'user', content: TRUNCATED_CONTINUE_NOTE });
           continue;
@@ -678,7 +719,8 @@ export class BaseAgent {
             }
 
             if (
-              shouldConfirmWrites(context)
+              // After reading web pages every write needs approval, so a page cannot steer one.
+              (shouldConfirmWrites(context) || searched)
               && isWriteTool(block.name)
               && !usesAgentChatConfirm(block.name)
               && !context._approvedConfirmations?.includes(block.id)
@@ -768,8 +810,12 @@ export class BaseAgent {
         }
 
         // Completed with text (or empty end_turn)
-        const textBlocks = (response.content || []).filter((b) => b.type === 'text');
-        const rawText = textBlocks.map((b) => b.text).join('\n');
+        const sources = formatSources(citations);
+        if (sources && streamText && !holdLiveText) {
+          streamedAnswer += sources;
+          onEvent({ type: 'text', content: sources });
+        }
+        const rawText = `${joinTextBlocks(response.content)}${sources}`;
         if (response.content?.length) {
           messages.push({ role: 'assistant', content: response.content });
         }

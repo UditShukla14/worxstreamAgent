@@ -101,6 +101,7 @@ export async function recordUsage(meta = {}, usage = null, model, responseModel 
       wallet_app: app,
       unattributed,
       ...billed,
+      web_search_requests: cost.webSearchRequests,
       cost_usd: cost.providerCostUsd,
       created_at: now,
     };
