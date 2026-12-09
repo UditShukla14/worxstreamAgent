@@ -48,6 +48,9 @@ const conversationTurnSchema = new mongoose.Schema({
     },
     mode: { type: String, default: 'orchestrator' },
     agent_key: { type: String, default: 'nova' },
+    /** What the user picked for this turn: chat | research | report, and low | medium | high. */
+    answer_mode: { type: String, default: undefined },
+    effort: { type: String, default: undefined },
     agents: { type: [String], default: undefined },
     plan: { type: mongoose.Schema.Types.Mixed, default: undefined },
     tools: { type: [mongoose.Schema.Types.Mixed], default: undefined },

@@ -3,7 +3,17 @@
  */
 
 import { WEB_SEARCH_PROMPT } from '../../llm/webSearch.js';
-import { stripJsonCodeFence } from '../../utils/jsonFence.js';
+import { answerModePrompt, normalizeAnswerMode, normalizeEffort, turnSettingsFor } from './turnOptions.js';
+import { ATTACHMENT_PROMPT, conversationHasAttachments, withAttachmentNote } from './attachments.js';
+import {
+  arraySchema,
+  enumSchema,
+  nullableSchema,
+  objectSchema,
+  readJsonReply,
+  stringSchema,
+  withJsonSchema,
+} from '../../llm/structuredOutput.js';
 import { randomUUID } from 'crypto';
 import { config } from '../../config/index.js';
 import { createMessage, streamMessage } from '../../llm/anthropicClient.js';
@@ -63,6 +73,7 @@ import {
   fingerprintWriteInput,
   getPendingConfirm,
   storeRecentConfirmedWrite,
+  BATCH_APPROVAL_PROMPT,
 } from './pendingConfirm.js';
 import UserPreferences from '../models/UserPreferences.js';
 import {
@@ -166,6 +177,8 @@ async function persistConversation({
   agents = null,
   status = 'completed',
   mode = 'orchestrator',
+  answerMode = 'chat',
+  effort = 'medium',
 }) {
   const toolActivity = compactToolActivity(toolsUsed);
   const transcript = Array.isArray(agentTranscript) && agentTranscript.length > 0
@@ -178,6 +191,7 @@ async function persistConversation({
     if (m.role === 'user') return { role: 'user', content: m.content };
     const row = { role: 'assistant', content: m.content };
     if (m.tool_activity) row.tool_activity = m.tool_activity;
+    if (m.answer_mode) row.answer_mode = m.answer_mode;
     return row;
   });
 
@@ -188,6 +202,8 @@ async function persistConversation({
       role: 'assistant',
       content: assistantContent,
       ...(toolActivity ? { tool_activity: toolActivity } : {}),
+      // Kept so a reopened chat shows the answer in the same layout.
+      ...(answerMode !== 'chat' ? { answer_mode: answerMode } : {}),
     },
   );
 
@@ -257,6 +273,8 @@ async function persistConversation({
     agents,
     status,
     mode,
+    answerMode,
+    effort,
     requestId,
     turnIndex: Math.max(0, userTurnCount - 1),
     durationMs: takeTurnDuration(requestId),
@@ -268,23 +286,24 @@ async function persistConversation({
 /** Cap raw output sent to the self-check — checking completeness doesn't need full payloads. */
 const SELF_CHECK_MAX_CHARS = 4000;
 
+const SELF_CHECK_SCHEMA = objectSchema({
+  done: { type: 'boolean' },
+  next_instruction: nullableSchema(stringSchema),
+});
+
 async function selfCheckCompletion(userMessage, rawText, usageMeta = {}) {
-  const response = await createMessage({
+  const response = await createMessage(withJsonSchema({
     model: getModelForTier('daily'),
     max_tokens: 192,
     system: `You are a strict completion checker.\nReturn ONLY strict JSON: {"done": boolean, "next_instruction": string|null}.`,
     messages: [{ role: 'user', content: `User request:\n${userMessage}\n\nAgent raw output:\n${String(rawText || '').slice(0, SELF_CHECK_MAX_CHARS)}` }],
-  }, { ...usageMeta, phase: 'self_check', agentKey: 'self_check' });
-  const text = response.content?.find((b) => b.type === 'text')?.text?.trim() || '';
-  try {
-    const parsed = JSON.parse(text);
-    return {
-      done: Boolean(parsed?.done),
-      next_instruction: parsed?.next_instruction == null ? null : String(parsed.next_instruction),
-    };
-  } catch {
-    return { done: true, next_instruction: null };
-  }
+  }, SELF_CHECK_SCHEMA), { ...usageMeta, phase: 'self_check', agentKey: 'self_check' });
+  const parsed = readJsonReply(response);
+  if (!parsed) return { done: true, next_instruction: null };
+  return {
+    done: Boolean(parsed.done),
+    next_instruction: parsed.next_instruction == null ? null : String(parsed.next_instruction),
+  };
 }
 
 export async function getNovaPlan(message, conversationContext, routing, priorMessages = [], usageMeta = {}) {
@@ -317,15 +336,19 @@ export async function getNovaPlan(message, conversationContext, routing, priorMe
     });
     logContextUsage('Nova context', novaMessages, novaSystem);
 
-    const response = await createMessage({
+    const schema = objectSchema({
+      mode: enumSchema(['single', 'parallel', 'sequential']),
+      agents: arraySchema(enumSchema(Object.keys(AGENT_DEFINITIONS).filter((key) => key !== 'nova'))),
+      reason: stringSchema,
+    });
+    const response = await createMessage(withJsonSchema({
       model: getModelForTier('daily'),
       max_tokens: config.anthropic.maxTokens?.nova ?? 256,
       system: novaSystem,
       messages: novaMessages,
-    }, { ...usageMeta, phase: 'nova_plan', agentKey: 'nova_plan' });
+    }, schema), { ...usageMeta, phase: 'nova_plan', agentKey: 'nova_plan' });
 
-    const text = response.content[0]?.text?.trim() || '';
-    const plan = JSON.parse(stripJsonCodeFence(text));
+    const plan = readJsonReply(response);
     if (!plan?.agents || !plan.mode) return null;
     const mode = plan.mode === 'sequential' ? 'sequential' : plan.mode === 'parallel' ? 'parallel' : 'single';
     return { mode, agents: plan.agents.map(String), reason: plan.reason || '' };
@@ -467,15 +490,29 @@ export async function runCoworkerTurn({
     : await buildContextPrompt(ctxRef, { lastAssistantSnippet });
   const dateContext = getCurrentDateTimeContext(getRequestTimezone());
 
-  // Orchestrator only: the legacy specialists path has no web search.
-  const webSearch = options.webSearch === true
-    && config.webSearch.enabled
-    && config.coworker?.mode !== 'specialists'
-    && !options.agentKeys?.length
+  // Effort, answer mode and web search are orchestrator only: the legacy specialists path ignores them.
+  const useOrchestrator =
+    config.coworker?.mode !== 'specialists'
+    && !(options.agentKeys?.length)
     && options.mode !== 'specialists';
+  const effort = useOrchestrator ? normalizeEffort(options.effort) : 'medium';
+  const answerMode = useOrchestrator ? normalizeAnswerMode(options.answerMode) : 'chat';
+  const turnSettings = turnSettingsFor(effort);
+  // Research always searches, whatever the composer's Web switch says.
+  const webSearch = (options.webSearch === true || answerMode === 'research')
+    && config.webSearch.enabled
+    && useOrchestrator;
+
+  const attachments = useOrchestrator && options.attachments?.names?.length ? options.attachments : null;
+  // What gets saved: the text plus the file names, never the contents.
+  const storedMessage = withAttachmentNote(message, attachments?.names || []);
+  const hasFiles = Boolean(attachments) || conversationHasAttachments(priorMessages);
 
   const contextPrompt = [
+    attachments ? ATTACHMENT_PROMPT : '',
+    hasFiles || webSearch || config.coworker?.confirmWrites ? BATCH_APPROVAL_PROMPT : '',
     webSearch ? WEB_SEARCH_PROMPT : '',
+    answerModePrompt(answerMode, { webSearch }),
     dateContext,
     summaryBlock,
     prefsBlock,
@@ -486,7 +523,7 @@ export async function runCoworkerTurn({
   const clarification = options.freshConversation === true
     ? null
     : detectClarificationNeeded(redisCtx, message);
-  if (clarification?.options?.length && !options.skipClarification) {
+  if (clarification?.options?.length && !options.skipClarification && !attachments) {
     sse({
       type: 'clarification',
       question: clarification.question,
@@ -504,11 +541,6 @@ export async function runCoworkerTurn({
       toolsUsed: [],
     };
   }
-
-  const useOrchestrator =
-    config.coworker?.mode !== 'specialists'
-    && !(options.agentKeys?.length)
-    && options.mode !== 'specialists';
 
   // ── Single Nova orchestrator (default): one LLM + tools, Claude/OpenAI-style ──
   // Skips router, Nova-plan, specialist fan-out, and self-check.
@@ -531,6 +563,9 @@ export async function runCoworkerTurn({
     const wantPlan =
       config.coworker?.executionPlan !== false
       && options.skipExecutionPlan !== true
+      && !turnSettings.skipPlan
+      // The planner cannot see attached files, so its plan would ask for them.
+      && !attachments
       && !resumingContinue;
 
     if (resumingContinue) {
@@ -565,7 +600,7 @@ export async function runCoworkerTurn({
         user_id,
         conversation_id: convId,
         priorMessages,
-        message,
+        message: storedMessage,
         assistantContent: text,
         toolsUsed: [],
         conversation_summary: convState.conversation_summary,
@@ -578,6 +613,8 @@ export async function runCoworkerTurn({
         agents: ['nova'],
         status: 'stopped',
         mode: 'orchestrator',
+        answerMode,
+        effort,
       });
       sse({ type: 'done', agent: 'nova', toolsUsed: [], stopped: true });
       return {
@@ -641,7 +678,7 @@ export async function runCoworkerTurn({
           user_id,
           conversation_id: convId,
           priorMessages,
-          message,
+          message: storedMessage,
           assistantContent: askText,
           toolsUsed: [],
           conversation_summary: convState.conversation_summary,
@@ -652,6 +689,7 @@ export async function runCoworkerTurn({
           agents: ['nova'],
           status: 'plan_clarify',
           mode: 'orchestrator',
+          effort,
         });
         await saveContext(ctxRef, {
           ...redisCtx,
@@ -729,10 +767,15 @@ export async function runCoworkerTurn({
         _oneToolAtATime: options.oneToolAtATime === true,
         // A scheduled run may pin its own model for the main agent loop (chat leaves this unset).
         ...(options.modelOverride ? { model: String(options.modelOverride) } : {}),
-        _maxContinueSlices: Number.isFinite(options.maxContinueSlices) ? options.maxContinueSlices : undefined,
+        _maxContinueSlices: Number.isFinite(options.maxContinueSlices)
+          ? options.maxContinueSlices
+          : turnSettings.maxContinueSlices,
+        _effort: effort,
         _turnCostCapUsd: Number.isFinite(options.turnCostCapUsd) ? options.turnCostCapUsd : undefined,
         _abortSignal: options.abortSignal || null,
         _webSearch: webSearch,
+        _attachmentBlocks: attachments?.blocks,
+        _conversationHasFiles: hasFiles,
         // Live token streaming: SSE chat only (not Scribe), and not when the opt-in formatter rewrites the text.
         _streamText: options.streamFormatter === true && options.formatOutput !== true,
         ...orchRunContext,
@@ -842,7 +885,7 @@ export async function runCoworkerTurn({
       user_id,
       conversation_id: convId,
       priorMessages,
-      message,
+      message: storedMessage,
       assistantContent: formattedForUi || combinedRawText,
       toolsUsed: allToolsUsed,
       conversation_summary: convState.conversation_summary,
@@ -869,6 +912,8 @@ export async function runCoworkerTurn({
       agents: ['nova'],
       status: result.needsContinue ? 'waiting_continue' : 'completed',
       mode: 'orchestrator',
+      answerMode,
+      effort,
     });
 
     await updateContext(ctxRef, 'nova', allToolsUsed, [], {
@@ -1325,20 +1370,27 @@ export async function runConfirmAction({
     return { success: true, approved: false, message: 'Write cancelled by user', tool: pending.tool };
   }
 
-  const result = await executeMcpTool(pending.tool, pending.input, {
-    agent: pending.agentKey,
-    userMessage: pending.userMessage,
-  });
-
-  // Cache only successful writes so a failed attempt can be retried after fix.
-  if (result?.success !== false) {
-    await storeRecentConfirmedWrite(ctxRef, {
-      tool: pending.tool,
-      input: pending.input,
-      inputFingerprint: fingerprintWriteInput(pending.tool, pending.input),
-      result,
+  const actions = pending.actions?.length ? pending.actions : [{ tool: pending.tool, input: pending.input }];
+  // One at a time, in the order the model asked; a failure does not stop the others.
+  const results = [];
+  for (const action of actions) {
+    const result = await executeMcpTool(action.tool, action.input, {
+      agent: pending.agentKey,
+      userMessage: pending.userMessage,
     });
+    results.push({ ...action, result });
+
+    // Cache only successful writes so a failed attempt can be retried after fix.
+    if (result?.success !== false) {
+      await storeRecentConfirmedWrite(ctxRef, {
+        tool: action.tool,
+        input: action.input,
+        inputFingerprint: fingerprintWriteInput(action.tool, action.input),
+        result,
+      });
+    }
   }
+  const failed = results.filter((r) => r.result?.success === false);
 
   // Write attempt finished — clear pending_confirmation / in_progress so a
   // follow-up "continue" cannot re-drive the same gated tool call.
@@ -1347,22 +1399,27 @@ export async function runConfirmAction({
   await updateContext(
     ctxRef,
     pending.agentKey || 'unknown',
-    [{ name: pending.tool, input: pending.input, success: result.success }],
-    [result],
+    results.map((r) => ({ name: r.tool, input: r.input, success: r.result?.success })),
+    results.map((r) => r.result),
     {
-      message: `[Confirmed] ${pending.tool}`,
-      assistantSummary: result.success === false
-        ? `Write ${pending.tool} failed: ${String(result.error || 'error').slice(0, 200)}`
-        : `Write ${pending.tool} completed after user approval.`,
+      message: `[Confirmed] ${results.map((r) => r.tool).join(', ')}`,
+      assistantSummary: failed.length
+        ? `${failed.length} of ${results.length} approved write(s) failed: ${failed.map((r) => `${r.tool}: ${String(r.result.error || 'error').slice(0, 100)}`).join('; ')}`.slice(0, 500)
+        : `${results.length} write(s) completed after user approval.`,
     },
   );
 
   return {
-    success: result?.success !== false,
+    success: failed.length === 0,
     approved: true,
     tool: pending.tool,
-    result,
-    ...(result?.success === false && result.error ? { error: String(result.error) } : {}),
+    result: results[0].result,
+    results: results.map((r) => ({
+      tool: r.tool,
+      success: r.result?.success !== false,
+      result: r.result,
+    })),
+    ...(failed[0]?.result?.error ? { error: String(failed[0].result.error) } : {}),
   };
 }
 

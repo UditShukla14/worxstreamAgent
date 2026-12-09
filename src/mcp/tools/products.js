@@ -4,6 +4,7 @@
 
 import { z } from 'zod';
 import { registerTool } from '../server.js';
+import { updateFields } from './writeHelpers.js';
 import { callWorxstreamAPI, normalizeFilter } from '../../services/httpClient.js';
 import { getWorxstreamContext } from '../../config/index.js';
 
@@ -359,7 +360,7 @@ export function registerProductTools() {
     'update_product',
     {
       title: 'Update Product',
-      description: 'Update a product or service with multiple fields. For updating a single field/attribute, use quick_update_product_service instead.',
+      description: 'Change one or more fields on an existing product or service; only the fields passed are changed. This writes data: confirm the item and the change with the user.',
       inputSchema: {
         id: z.number().describe('Product ID'),
         title: z.string().optional().describe('Product title'),
@@ -369,18 +370,7 @@ export function registerProductTools() {
         is_active: z.boolean().optional().describe('Is active'),
       },
     },
-    async (input) => {
-      const { companyId, userId } = getWorxstreamContext();
-      const result = await callWorxstreamAPI({
-        method: 'PUT',
-        endpoint: '/master/product/update-product-service',
-        data: { company_id: companyId, user_id: userId, ...input },
-      });
-
-      return {
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-      };
-    }
+    async (input) => updateFields('/master/product/quick-update-product-service', input)
   );
 
   registerTool(

@@ -7,6 +7,7 @@
 
 import { config } from '../../config/index.js';
 import { createMessage } from '../../llm/anthropicClient.js';
+import { withJsonSchema } from '../../llm/structuredOutput.js';
 import { compactForModel } from '../pipeline/compactContext.js';
 import { cachedSystem, withPromptCaching } from '../../llm/promptCache.js';
 import { buildToolResultBlock } from '../../nova/agents/toolResultContent.js';
@@ -32,6 +33,7 @@ export class GovernanceAgent {
       : null;
     this.extraTools = Array.isArray(definition.extraTools) ? definition.extraTools : [];
     this.systemPrompt = String(definition.systemPrompt || '');
+    this.outputSchema = definition.outputSchema || null;
   }
 
   /** @param {object} context */
@@ -107,8 +109,10 @@ export class GovernanceAgent {
         params.tool_choice = { type: iterations < MAX_TOOL_ITERATIONS ? 'auto' : 'none' };
       }
 
+      const request = this.outputSchema ? withJsonSchema(params, this.outputSchema) : params;
+
       // A cache write costs extra, so the event payload is only marked once a later round will reread it.
-      const cached = iterations === 1 ? { ...params, system: cachedSystem(params.system) } : withPromptCaching(params);
+      const cached = iterations === 1 ? { ...request, system: cachedSystem(request.system) } : withPromptCaching(request);
       response = await createMessage(cached, this._usageMeta(context));
 
       if (response.usage) {
@@ -148,7 +152,8 @@ export class GovernanceAgent {
     }
 
     const textBlocks = response.content.filter((b) => b.type === 'text');
-    const finalText = textBlocks.map((b) => b.text).join('\n');
+    // A refusal need not match the schema; a cut-off reply is kept, parseVerdict salvages its complete findings.
+    const finalText = response.stop_reason === 'refusal' ? '' : textBlocks.map((b) => b.text).join('\n');
 
     console.log(
       `✅ [${this.name}] done (${iterations} iteration(s), ${toolsUsed.length} tool call(s), ${totalInputTokens + totalOutputTokens} tokens)`,

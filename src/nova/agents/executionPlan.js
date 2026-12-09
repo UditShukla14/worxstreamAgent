@@ -5,7 +5,15 @@
  * Clarification stays: mode=clarify returns an ask and skips tools.
  */
 
-import { stripJsonCodeFence } from '../../utils/jsonFence.js';
+import {
+  arraySchema,
+  enumSchema,
+  nullableSchema,
+  objectSchema,
+  readJsonReply,
+  stringSchema,
+  withJsonSchema,
+} from '../../llm/structuredOutput.js';
 import { config } from '../../config/index.js';
 import { createMessage } from '../../llm/anthropicClient.js';
 import { getModelForTier } from '../../analytics/taskModels.js';
@@ -31,6 +39,14 @@ Rules:
 - Prefer the fewest steps that fulfill the request.
 - risk=send for SMS/email; write for create/update/delete; otherwise read.
 - The user's connected mailbox (Outlook or Gmail, synced by Worxstream) is readable with mail tools: list_mail_accounts, search_mail, search_mail_live, get_mail_conversation, get_mail_message, get_unread_mail_summary, get_mailbox_overview, get_mail_sync_status, list_mail_folders, list_mail_attachments. Any question about their email, inbox, a sender or a conversation is mode=execute, never clarify: do not ask which platform or provider. A named account or domain ("my alphaparktech account") is matched with list_mail_accounts; a person or company ("Kevin from RXO") is a search by sender name and domain.`;
+
+const PLAN_SCHEMA = objectSchema({
+  mode: enumSchema(['execute', 'direct', 'clarify']),
+  goal: stringSchema,
+  steps: arraySchema(stringSchema),
+  ask: nullableSchema(stringSchema),
+  risk: enumSchema(['read', 'write', 'send']),
+});
 
 /**
  * @param {string} message
@@ -144,27 +160,24 @@ export async function getExecutionPlan({
   logContextUsage('Execution plan context', messages, systemPrompt);
 
   const maxTokens = config.anthropic.maxTokens?.nova ?? 256;
-  const response = await createMessage({
+  const response = await createMessage(withJsonSchema({
     model: getModelForTier('daily'),
     max_tokens: Math.max(maxTokens, 320),
     system: systemPrompt,
     messages,
-  }, { ...usageMeta, phase: 'execution_plan', agentKey: 'execution_plan' });
+  }, PLAN_SCHEMA), { ...usageMeta, phase: 'execution_plan', agentKey: 'execution_plan' });
 
-  const text = response.content?.find((b) => b.type === 'text')?.text?.trim() || '';
-  const stripped = stripJsonCodeFence(text);
-  try {
-    return normalizeExecutionPlan(JSON.parse(stripped));
-  } catch {
-    // Fail open: execute without a structured plan (do not block the user).
-    console.warn('⚠️ Execution plan parse failed; continuing without structured plan');
-    return normalizeExecutionPlan({
-      mode: 'execute',
-      goal: String(message || '').slice(0, 200),
-      steps: ['Understand the request', 'Call the minimum tools needed', 'Answer from tool results'],
-      ask: null,
-      risk: 'read',
-    });
-  }
+  const plan = readJsonReply(response);
+  if (plan) return normalizeExecutionPlan(plan);
+
+  // Fail open: execute without a structured plan (do not block the user).
+  console.warn('⚠️ Execution plan parse failed; continuing without structured plan');
+  return normalizeExecutionPlan({
+    mode: 'execute',
+    goal: String(message || '').slice(0, 200),
+    steps: ['Understand the request', 'Call the minimum tools needed', 'Answer from tool results'],
+    ask: null,
+    risk: 'read',
+  });
 }
 

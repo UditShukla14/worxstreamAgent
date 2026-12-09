@@ -38,6 +38,8 @@ export async function appendConversationTurn({
   agents = null,
   status = 'completed',
   mode = 'orchestrator',
+  answerMode = 'chat',
+  effort = 'medium',
   requestId = null,
   turnIndex = null,
   durationMs = null,
@@ -76,6 +78,8 @@ export async function appendConversationTurn({
       status: status || 'completed',
       mode: mode || 'orchestrator',
       agent_key: agentKey || 'nova',
+      answer_mode: answerMode,
+      effort,
       ...(agents?.length ? { agents } : {}),
       ...(plan ? { plan } : {}),
       ...(tools ? { tools } : {}),
@@ -146,6 +150,7 @@ export function turnsToPriorMessages(turns) {
         ? { agent_transcript: t.transcript }
         : {}),
       ...(tools ? { tool_activity: tools } : {}),
+      ...(t?.log?.answer_mode && t.log.answer_mode !== 'chat' ? { answer_mode: t.log.answer_mode } : {}),
     });
   }
   return out;

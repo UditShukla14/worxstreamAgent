@@ -4,6 +4,7 @@
 
 import { z } from 'zod';
 import { registerTool } from '../server.js';
+import { asText, writeToWorxstream } from './writeHelpers.js';
 import { callWorxstreamAPI } from '../../services/httpClient.js';
 import { getWorxstreamContext } from '../../config/index.js';
 
@@ -605,31 +606,20 @@ export function registerReportTools() {
     'save_goal',
     {
       title: 'Save Goal',
-      description: 'Creates or updates a sales goal with targets and employee assignments.',
+      description: 'Create a sales goal for an employee, or update one by passing its id (send every field, using get_goal_list for the current values, then check get_goal_list to make sure no duplicate was created). This writes data: confirm the goal with the user first.',
       inputSchema: {
         id: z.number().optional().describe('Goal ID for updates (omit for new goals)'),
         name: z.string().describe('Goal name'),
         description: z.string().describe('Goal description'),
-        employeeId: z.number().describe('Employee ID assigned to goal'),
-        salesGoalAmount: z.number().describe('Target sales amount'),
-        customerGoalCount: z.number().describe('Target customer count'),
-        startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('Start date in YYYY-MM-DD format'),
-        endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('End date in YYYY-MM-DD format')
-      }
+        employee_id: z.number().describe('Employee ID assigned to the goal'),
+        sales_goal_amount: z.number().positive().describe('Target sales amount'),
+        customer_goal_count: z.number().positive().describe('Target customer count'),
+        start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('Start date in YYYY-MM-DD format'),
+        end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('End date in YYYY-MM-DD format'),
+        is_active: z.boolean().optional().describe('Is active (default: true)'),
+      },
     },
-    async (params) => {
-      const { companyId, userId } = getWorxstreamContext();
-      
-      return await callWorxstreamAPI({
-        method: 'POST',
-        endpoint: '/report/goal/save',
-        data: {
-          company_id: companyId,
-          user_id: userId,
-          ...params
-        }
-      });
-    }
+    async (input) => asText(await writeToWorxstream('POST', '/report/goal/save', { is_active: true, ...input }))
   );
 
   registerTool(

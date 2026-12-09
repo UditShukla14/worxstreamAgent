@@ -21,6 +21,7 @@ import {
   formatSources,
 } from '../../llm/webSearch.js';
 import { thinkingParamsFor, maxTokensWithThinking } from '../../llm/thinking.js';
+import { apiEffortFor, maxTokensForEffort } from './turnOptions.js';
 import { computeContextBudget, measuredInputTokens } from '../../utils/contextBudget.js';
 import { clearOldToolResults } from '../../utils/contextWindow.js';
 import { countMessagesTokens } from '../../utils/tokenCounter.js';
@@ -477,7 +478,10 @@ export class BaseAgent {
         // Extended thinking only for interactive streamed turns on models that support it.
         const thinking = streamText && context._thinking !== false ? thinkingParamsFor(model) : null;
         const configuredMax = config.anthropic.maxTokens?.agent ?? 4096;
-        const maxOut = thinking ? maxTokensWithThinking(model, configuredMax) : configuredMax;
+        const baseMax = thinking ? maxTokensWithThinking(model, configuredMax) : configuredMax;
+        // The user's effort choice. The bigger budget needs streaming, so unstreamed calls keep the usual one.
+        const apiEffort = apiEffortFor(model, context._effort);
+        const maxOut = streamText && apiEffort ? maxTokensForEffort(model, context._effort, baseMax) : baseMax;
 
         // Compaction: exact size of the last request + what was appended since.
         let callMessages = messages;
@@ -501,6 +505,7 @@ export class BaseAgent {
           messages: callMessages,
         };
         if (thinking) params.thinking = thinking;
+        if (apiEffort) params.output_config = { effort: apiEffort };
         if (tools.length > 0) {
           params.tools = tools;
           params.tool_choice = { type: 'auto' };
@@ -685,6 +690,17 @@ export class BaseAgent {
               (b, result, durationMs) => onEvent(toolResultEvent(b, result, durationMs)),
             )
             : null;
+          // After reading web pages or in a chat with attached files, every write needs approval,
+          // so text in a page or a file cannot steer one.
+          const needsApproval = (b) =>
+            (shouldConfirmWrites(context) || searched || context._conversationHasFiles)
+            && isWriteTool(b.name)
+            && (context._conversationHasFiles || !usesAgentChatConfirm(b.name))
+            && !context._approvedConfirmations?.includes(b.id)
+            && !(
+              context._scheduledDelivery === true
+              && (b.name === 'send_email' || b.name === 'send_sms')
+            );
           for (const block of toolUseBlocks) {
             // Stop between tool calls; one already in flight is allowed to finish.
             if (isAborted()) return abortedResult();
@@ -718,23 +734,19 @@ export class BaseAgent {
               }
             }
 
-            if (
-              // After reading web pages every write needs approval, so a page cannot steer one.
-              (shouldConfirmWrites(context) || searched)
-              && isWriteTool(block.name)
-              && !usesAgentChatConfirm(block.name)
-              && !context._approvedConfirmations?.includes(block.id)
-              && !(
-                context._scheduledDelivery === true
-                && (block.name === 'send_email' || block.name === 'send_sms')
-              )
-            ) {
-              console.log(`  ⏸️ [${this.name}] ${block.name} gated — awaiting write confirmation`);
+            if (needsApproval(block)) {
+              // Every write the model asked for in this reply is shown together, so one approval covers them all.
+              const actions = toolUseBlocks
+                .slice(toolUseBlocks.indexOf(block))
+                .filter(needsApproval)
+                .map((b) => ({ tool: b.name, input: normalizeInput(b) }));
+              console.log(`  ⏸️ [${this.name}] ${actions.length} write(s) gated — awaiting confirmation`);
               const confirmationId = await storePendingConfirm(
                 context._planRef || {},
                 {
                   tool: block.name,
                   input: normalizedInput,
+                  actions,
                   agentKey: this.agentKey,
                   userMessage: message,
                 },
@@ -745,6 +757,7 @@ export class BaseAgent {
                 confirmationId,
                 tool: block.name,
                 input: normalizedInput,
+                actions,
               });
               return finish({
                 rawText: lastRawText || '',
@@ -859,10 +872,11 @@ export class BaseAgent {
       ? context._conversationHistory.filter(m => m && (m.role === 'user' || m.role === 'assistant'))
       : [];
 
-    if (history.length > 0) {
-      return [...history, { role: 'user', content: turnPrompt }];
-    }
-    return [{ role: 'user', content: turnPrompt }];
+    // Attached files go before the text of the turn they came with.
+    const content = context._attachmentBlocks?.length
+      ? [...context._attachmentBlocks, { type: 'text', text: turnPrompt }]
+      : turnPrompt;
+    return [...history, { role: 'user', content }];
   }
 
   /**

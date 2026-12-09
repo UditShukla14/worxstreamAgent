@@ -4,6 +4,7 @@
 
 import { z } from 'zod';
 import { registerTool } from '../server.js';
+import { updateFields } from './writeHelpers.js';
 import { callWorxstreamAPI, normalizeFilter } from '../../services/httpClient.js';
 import { getWorxstreamContext } from '../../config/index.js';
 
@@ -120,5 +121,30 @@ export function registerJobTools() {
         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
       };
     }
+  );
+
+  registerTool(
+    'update_job',
+    {
+      title: 'Update Job',
+      description: 'Change fields on an existing job; only the fields passed are changed. This writes data: confirm the job and the change with the user.',
+      inputSchema: {
+        id: z.number().describe('Job ID'),
+        job_name: z.string().optional().describe('Job name'),
+        description: z.string().optional().describe('Job description'),
+        job_location: z.string().optional().describe('Job location/address'),
+        contact_id: z.number().optional().describe('Contact ID'),
+        address_id: z.number().optional().describe('Address ID'),
+        status: z.string().optional().describe('Status ID'),
+        priority: z.string().optional().describe('Priority ID'),
+        start_date: z.string().optional().describe('Start date (YYYY-MM-DD)'),
+        end_date: z.string().optional().describe('End date (YYYY-MM-DD)'),
+        valid_until: z.string().optional().describe('Valid until date (YYYY-MM-DD)'),
+        pipeline_id: z.number().optional().describe('Pipeline ID'),
+        pipeline_stage_id: z.number().optional().describe('Pipeline stage ID'),
+        sales_manager_id: z.number().optional().describe('Sales manager user ID'),
+      },
+    },
+    async (input) => updateFields('/transaction/job/quick-update-jobs', input)
   );
 }

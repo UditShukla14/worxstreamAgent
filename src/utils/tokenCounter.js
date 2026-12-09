@@ -18,6 +18,14 @@ export function countTokens(text, { json = false } = {}) {
   return Math.ceil(text.length / (json ? 3 : 4));
 }
 
+/** About 3000 tokens a page. Pages are counted from the file, or guessed from its size when they are compressed. */
+function estimatePdfTokens(base64 = '') {
+  const bytes = Buffer.from(String(base64), 'base64');
+  const found = bytes.toString('latin1').match(/\/Type\s*\/Page(?![a-zA-Z])/g)?.length;
+  const pages = found || Math.ceil(bytes.length / 20_000);
+  return Math.min(Math.max(pages, 1), 100) * 3000;
+}
+
 /**
  * Count tokens in a message content
  * Handles both string and array formats (Anthropic message format)
@@ -40,6 +48,10 @@ export function countMessageContentTokens(content) {
       if (block.type === 'text' && block.text) {
         return total + countTokens(String(block.text));
       }
+
+      // Attached files (estimates, so the credit guard allows for them; billing uses the real usage).
+      if (block.type === 'image') return total + 1600;
+      if (block.type === 'document') return total + estimatePdfTokens(block.source?.data);
 
       if (block.type === 'tool_use') {
         // Count tool_use block: name, id, and input

@@ -66,6 +66,8 @@ const corsOptions = {
 
 // Middleware
 app.use(cors(corsOptions));
+// Chat messages may carry attached files (base64, limits in nova/agents/attachments.js).
+app.use('/api/agents/stream', express.json({ limit: '15mb' }));
 app.use(express.json({
   verify: (req, _res, buf) => {
     const path = req.originalUrl || req.url || '';

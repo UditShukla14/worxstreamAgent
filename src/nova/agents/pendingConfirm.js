@@ -66,6 +66,10 @@ export function usesAgentChatConfirm(toolName) {
   return String(toolName || '').toLowerCase() === 'send_sms';
 }
 
+/** Told to the model whenever its writes will need approval, so it asks once instead of once per record. */
+export const BATCH_APPROVAL_PROMPT = `[Approvals]
+The user approves your creates and updates before they run. When the request needs several that do not depend on each other (for example ten tasks from a list), call all of those tools in the same reply, so the user can approve them together.`;
+
 export function shouldConfirmWrites(context = {}) {
   if (context._skipWriteConfirm) return false;
   if (context._approvedConfirmations?.length) return false;
@@ -89,6 +93,7 @@ export async function storePendingConfirm(ref, payload) {
     confirmationId,
     tool: payload.tool,
     input: payload.input,
+    actions: payload.actions?.length ? payload.actions : [{ tool: payload.tool, input: payload.input }],
     agentKey: payload.agentKey,
     userMessage: payload.userMessage,
     createdAt: Date.now(),

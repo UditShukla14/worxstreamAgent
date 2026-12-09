@@ -1,0 +1,77 @@
+import { describe, it, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+
+// A stand-in for the Claude API: the first reply asks for two writes.
+const seen = [];
+const api = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c) => { body += c; });
+  req.on('end', () => {
+    seen.push(JSON.parse(body));
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-4-6', stop_reason: 'tool_use',
+      content: [
+        { type: 'tool_use', id: 't1', name: 'create_task', input: { title: 'One' } },
+        { type: 'tool_use', id: 't2', name: 'create_task', input: { title: 'Two' } },
+      ],
+      usage: { input_tokens: 10, output_tokens: 10 },
+    }));
+  });
+});
+await new Promise((resolve) => api.listen(0, '127.0.0.1', resolve));
+process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${api.address().port}`;
+process.env.ANTHROPIC_API_KEY = 'test-key';
+process.env.WORXSTREAM_BASE_URL ||= 'http://localhost';
+
+// No database in this test: fail usage records at once instead of waiting for a connection.
+const { default: mongoose } = await import('mongoose');
+mongoose.set('bufferCommands', false);
+
+await import('../../src/mcp/tools/index.js');
+const { httpClient } = await import('../../src/services/httpClient.js');
+const { runWithRequestContext } = await import('../../src/request/requestContext.js');
+const { initializeAgentInstances, getAgentInstance } = await import('../../src/nova/agents/router.js');
+const { runConfirmAction } = await import('../../src/nova/agents/coworkerPipeline.js');
+const { getPendingConfirm } = await import('../../src/nova/agents/pendingConfirm.js');
+
+const writes = [];
+httpClient.request = async (request) => {
+  writes.push(request.data);
+  return { data: { success: true } };
+};
+
+const ref = { company_id: '7', user_id: '9', conversation_id: 'approve-all-test' };
+
+describe('approve all', () => {
+  after(() => api.close());
+
+  it('holds every write from one reply, then runs them all on one approval', async () => {
+    await initializeAgentInstances();
+    await runWithRequestContext({ companyId: '7', userId: '9', apiToken: 'user-jwt', userToken: 'user-jwt' }, async () => {
+      const events = [];
+      const result = await getAgentInstance('nova').runWithEvents(
+        'Create these two tasks',
+        {
+          _planRef: ref,
+          _conversationHasFiles: true,
+          _attachmentBlocks: [{ type: 'text', text: '<attached_file name="t.txt">\nOne\nTwo\n</attached_file>' }],
+        },
+        (event) => events.push(event),
+      );
+
+      assert.equal(result.needsConfirmation, true);
+      assert.equal(writes.length, 0, 'nothing is written before approval');
+      assert.match(JSON.stringify(seen[0].messages.at(-1).content), /attached_file/);
+      const asked = events.find((e) => e.type === 'confirmation_required');
+      assert.deepEqual(asked.actions.map((a) => a.input.title), ['One', 'Two']);
+      assert.equal((await getPendingConfirm(ref)).actions.length, 2);
+
+      const outcome = await runConfirmAction({ ...ref, confirmationId: result.confirmationId, approved: true });
+      assert.equal(outcome.success, true);
+      assert.equal(outcome.results.length, 2);
+      assert.deepEqual(writes.map((w) => w.title), ['One', 'Two']);
+    });
+  });
+});

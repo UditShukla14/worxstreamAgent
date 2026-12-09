@@ -20,6 +20,11 @@ const messageSchema = new mongoose.Schema({
     type: [mongoose.Schema.Types.Mixed],
     default: undefined,
   },
+  // 'research' or 'report' replies are laid out differently in the web app (absent = chat).
+  answer_mode: {
+    type: String,
+    default: undefined,
+  },
   // Legacy: older rows may still have agent_transcript embedded.
   // New writes use ConversationTurn.transcript instead.
   agent_transcript: {

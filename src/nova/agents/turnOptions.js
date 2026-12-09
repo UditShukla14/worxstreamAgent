@@ -1,0 +1,83 @@
+/**
+ * The two per-message choices next to the chat input: how hard Nova works (effort) and what shape the answer
+ * takes (answer mode). The defaults, medium + chat, change nothing about a turn.
+ */
+
+import { getModelLimits } from '../../llm/modelLimits.js';
+
+export const EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high']);
+export const ANSWER_MODES = Object.freeze(['chat', 'research', 'report']);
+
+export const normalizeEffort = (value) => (EFFORT_LEVELS.includes(value) ? value : 'medium');
+export const normalizeAnswerMode = (value) => (ANSWER_MODES.includes(value) ? value : 'chat');
+
+/** Output budget for a high-effort reply: deeper thinking needs room next to the answer. */
+const HIGH_EFFORT_MAX_TOKENS = 32_000;
+
+/** Models that accept `output_config.effort`. Sonnet 4.5, Haiku 4.5 and older reject the request. */
+const EFFORT_RE = /^claude-(?:opus-4-5|(?:sonnet|opus)-(?:4-[6-9]|[5-9](?:-\d+)?)|haiku-[5-9]|fable-|mythos-)/;
+
+/**
+ * @returns {'low'|'high'|'max'|null} the API effort to send; null = send nothing (the model's own default)
+ */
+export function apiEffortFor(modelId, effort) {
+  const id = String(modelId || '').toLowerCase();
+  if (effort !== 'low' && effort !== 'high') return null;
+  if (!EFFORT_RE.test(id) || getModelLimits(id).capabilities?.effort === false) return null;
+  if (effort === 'low') return 'low';
+  return id.startsWith('claude-opus-4-5') ? 'high' : 'max'; // Opus 4.5 has no "max"
+}
+
+/** max_tokens for a streamed call at this effort: only high raises it, never above the model's cap. */
+export function maxTokensForEffort(modelId, effort, configured) {
+  if (effort !== 'high') return configured;
+  return Math.max(configured, Math.min(HIGH_EFFORT_MAX_TOKENS, getModelLimits(modelId).maxOutput));
+}
+
+/**
+ * What effort changes outside the model call.
+ * @returns {{ skipPlan: boolean, maxContinueSlices: number|undefined }} undefined = the configured default
+ */
+export function turnSettingsFor(effort) {
+  if (effort === 'low') return { skipPlan: true, maxContinueSlices: 1 };
+  if (effort === 'high') return { skipPlan: false, maxContinueSlices: 5 };
+  return { skipPlan: false, maxContinueSlices: undefined };
+}
+
+const SMALL_TALK_RULE = 'If the message is only a greeting, thanks or a short follow-up question, just answer it normally without this structure.';
+
+/** Per-turn instructions for an answer mode ('' for chat). The web UI lays the answer out by these headings. */
+export function answerModePrompt(mode, { webSearch = false } = {}) {
+  if (mode === 'research') {
+    return [
+      '[Answer mode: Research]',
+      'The user wants a researched answer. Gather evidence before concluding, and cross-check the claims that matter.',
+      webSearch
+        ? 'Use web_search for public information and the Worxstream tools for company data.'
+        : 'Web search is not available, so work from the Worxstream tools and say where outside information would be needed.',
+      'Structure the final answer in Markdown:',
+      '- Start with the answer in two or three sentences, with no heading above it.',
+      '- "## Key findings": a numbered list. Each finding is one claim followed by the evidence for it.',
+      '- "## Company data used": which records or reports and what period. Leave this section out if you used none.',
+      '- "## Open questions": what you could not confirm. Leave it out if there is nothing.',
+      'Do not write a list of web sources yourself: the app adds it under your answer.',
+      SMALL_TALK_RULE,
+    ].join('\n');
+  }
+  if (mode === 'report') {
+    return [
+      '[Answer mode: Report]',
+      'The user wants a report they can print or send to someone else, so it has to make sense without this conversation.',
+      'Structure the final answer in Markdown, starting directly with the title:',
+      '- "# <report title>"',
+      '- One line giving the scope: period, filters and the date of the data.',
+      '- "## Summary": the conclusions in a few sentences.',
+      '- "## Key figures": a <stats> block, when there are headline numbers.',
+      '- One "## <topic>" section per part of the analysis, with a table or chart where it helps.',
+      '- "## Recommendations": specific next actions.',
+      'Every number comes from a tool result. Do not end with an offer of further help.',
+      SMALL_TALK_RULE,
+    ].join('\n');
+  }
+  return '';
+}

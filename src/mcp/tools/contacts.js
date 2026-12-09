@@ -5,6 +5,7 @@
 
 import { z } from 'zod';
 import { registerTool } from '../server.js';
+import { updateFields } from './writeHelpers.js';
 import { callWorxstreamAPI, normalizeFilter } from '../../services/httpClient.js';
 import { getWorxstreamContext } from '../../config/index.js';
 
@@ -129,7 +130,7 @@ export function registerContactTools() {
     'update_contact',
     {
       title: 'Update Contact',
-      description: 'Update a CRM contact with multiple fields. For updating a single field/attribute, use quick_update_contact instead.',
+      description: 'Change one or more fields on an existing CRM contact; only the fields passed are changed. This writes data: confirm the contact and the change with the user.',
       inputSchema: {
         id: z.number().describe('Contact ID'),
         first_name: z.string().optional().describe('First name'),
@@ -146,23 +147,7 @@ export function registerContactTools() {
         time_zone: z.string().optional().describe('Time zone'),
       },
     },
-    async (input) => {
-      const { companyId, userId } = getWorxstreamContext();
-      const result = await callWorxstreamAPI({
-        method: 'PUT',
-        endpoint: '/master/contact/update-contact',
-        data: { 
-          company_id: companyId, 
-          user_id: userId, 
-          ...input,
-          tags: input.tags !== undefined ? (Array.isArray(input.tags) ? input.tags : []) : undefined,
-        },
-      });
-
-      return {
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-      };
-    }
+    async (input) => updateFields('/master/contact/quick-update-contact', input)
   );
 
   // Delete contact

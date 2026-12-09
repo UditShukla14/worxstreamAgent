@@ -5,6 +5,7 @@
  */
 import { config, getWorxstreamContext } from '../../config/index.js';
 import { createMessage } from '../../llm/anthropicClient.js';
+import { arraySchema, completeReplyText, objectSchema, stringSchema, withJsonSchema } from '../../llm/structuredOutput.js';
 import { callWorxstreamAPI } from '../../services/httpClient.js';
 import { stripJsonCodeFence } from '../../utils/jsonFence.js';
 import { AEGIS_AGENT_KEY } from '../agents/definitions.js';
@@ -30,6 +31,8 @@ Rules:
 - Use only facts in the data. Never guess a vendor or type from a number or an ID.
 - Short values in Title Case. One tag per distinct value, at most ${MAX_TAGS}.
 - If nothing can be tagged from the data, reply {"tags": []}.`;
+
+const TAGS_SCHEMA = objectSchema({ tags: arraySchema(stringSchema) });
 
 export const shouldTagEvent = (eventType) => normalizeEventType(eventType) === 'estimate.created';
 
@@ -95,11 +98,14 @@ export async function generateEstimateTags(
 
     const data = compactForModel({ estimate: payload, products: await productsFor(payload, lookup) }) ?? {};
     const response = await create(
-      { model: config.anthropic.fastModel, max_tokens: 600, system: SYSTEM, messages: [{ role: 'user', content: JSON.stringify(data) }] },
+      withJsonSchema(
+        { model: config.anthropic.fastModel, max_tokens: 600, system: SYSTEM, messages: [{ role: 'user', content: JSON.stringify(data) }] },
+        TAGS_SCHEMA,
+      ),
       { companyId, userId: userId || 'governance', phase: 'governance', agentKey: AEGIS_AGENT_KEY },
     );
     const tokens = (response.usage?.input_tokens || 0) + (response.usage?.output_tokens || 0);
-    const parsed = parseTags((response.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(''));
+    const parsed = parseTags(completeReplyText(response));
     if (!parsed) return result('error', [], 'Aegis did not return readable tags.', tokens);
 
     const existing = new Set((Array.isArray(payload?.tags) ? payload.tags : []).map((t) => String(t).trim().toLowerCase()));

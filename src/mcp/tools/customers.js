@@ -5,6 +5,7 @@
 
 import { z } from 'zod';
 import { registerTool } from '../server.js';
+import { asText, updateFields, writeToWorxstream } from './writeHelpers.js';
 import { callWorxstreamAPI, normalizeFilter } from '../../services/httpClient.js';
 import { getWorxstreamContext } from '../../config/index.js';
 
@@ -67,32 +68,50 @@ export function registerCustomerTools() {
   );
 
   registerTool(
+    'create_customer',
+    {
+      title: 'Create Customer',
+      description: 'Create a new customer. Search with list_customers first so you do not create a duplicate. This writes data: confirm name, email and phone with the user first.',
+      inputSchema: {
+        first_name: z.string().describe('First name'),
+        last_name: z.string().describe('Last name'),
+        email: z.string().email().describe('Email'),
+        phone_number: z.string().describe('Phone number'),
+        phone_country_code: z.string().optional().describe('Country code (default "+1")'),
+        display_name: z.string().optional().describe('Display name (default: first and last name)'),
+        company_name: z.string().optional().describe('Company name'),
+        tags: z.array(z.string()).optional().describe('Tags'),
+        notes: z.string().optional().describe('Notes'),
+      },
+    },
+    async (input) => asText(await writeToWorxstream('POST', '/master/customer/create-customer', {
+      contact_type: 'contact',
+      phone_country_code: '+1',
+      display_name: `${input.first_name} ${input.last_name}`,
+      tags: [],
+      is_active: true,
+      ...input,
+    }))
+  );
+
+  registerTool(
     'update_customer',
     {
       title: 'Update Customer',
-      description: 'Update customer with multiple fields. For updating a single field/attribute, use quick_update_customer instead.',
+      description: 'Change one or more fields on an existing customer; only the fields passed are changed. This writes data: confirm the customer and the change with the user.',
       inputSchema: {
         id: z.number().describe('Customer ID'),
         first_name: z.string().optional().describe('First name'),
         last_name: z.string().optional().describe('Last name'),
+        display_name: z.string().optional().describe('Display name'),
+        company_name: z.string().optional().describe('Company name'),
         email: z.string().optional().describe('Email'),
         phone_number: z.string().optional().describe('Phone'),
         tags: z.array(z.string()).optional().describe('Tags'),
         notes: z.string().optional().describe('Notes'),
       },
     },
-    async (input) => {
-      const { companyId, userId } = getWorxstreamContext();
-      const result = await callWorxstreamAPI({
-        method: 'PUT',
-        endpoint: '/master/customer/update-customer',
-        data: { company_id: companyId, user_id: userId, ...input },
-      });
-
-      return {
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-      };
-    }
+    async (input) => updateFields('/master/customer/quick-update-customer', input)
   );
 
   registerTool(

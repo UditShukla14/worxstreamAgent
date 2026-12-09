@@ -187,7 +187,7 @@ export function inferCapabilitiesFromToolName(toolName) {
   } else if (lc.startsWith('create_')) {
     caps.action = ACTIONS.create;
     caps.safety = 'write';
-  } else if (lc.startsWith('update_') || lc.startsWith('quick_update_')) {
+  } else if (lc.startsWith('update_') || lc.startsWith('quick_update_') || lc.startsWith('change_') || lc.startsWith('save_')) {
     caps.action = ACTIONS.update;
     caps.safety = 'write';
   } else if (lc.startsWith('delete_') || lc.includes('permanently_delete') || lc.includes('soft_delete')) {

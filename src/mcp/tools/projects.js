@@ -5,6 +5,7 @@
 
 import { z } from 'zod';
 import { registerTool } from '../server.js';
+import { updateFields } from './writeHelpers.js';
 import { callWorxstreamAPI, normalizeFilter } from '../../services/httpClient.js';
 import { getWorxstreamContext } from '../../config/index.js';
 
@@ -138,25 +139,7 @@ export function registerProjectTools() {
         is_active: z.boolean().optional().describe('Is active'),
       },
     },
-    async (input) => {
-      const { id, ...updateData } = input;
-      const { companyId, userId } = getWorxstreamContext();
-      const result = await callWorxstreamAPI({
-        method: 'PUT',
-        endpoint: '/transaction/project/update-projects',
-        data: {
-          company_id: companyId,
-          user_id: userId,
-          id,
-          ...updateData,
-          tags: input.tags !== undefined ? (Array.isArray(input.tags) ? input.tags : []) : undefined,
-        },
-      });
-
-      return {
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-      };
-    }
+    async (input) => updateFields('/transaction/project/quick-update-projects', input)
   );
 
   // Delete project

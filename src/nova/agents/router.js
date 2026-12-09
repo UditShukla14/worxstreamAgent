@@ -6,7 +6,13 @@
  *  2. callAgent(key, message)   — Caller specifies one agent directly
  */
 
-import { stripJsonCodeFence } from '../../utils/jsonFence.js';
+import {
+  arraySchema,
+  enumSchema,
+  objectSchema,
+  readJsonReply,
+  withJsonSchema,
+} from '../../llm/structuredOutput.js';
 import { config } from '../../config/index.js';
 import { createMessage } from '../../llm/anthropicClient.js';
 import { getModelForTier } from '../../analytics/taskModels.js';
@@ -40,13 +46,13 @@ Available agents:
 ${getAgentDescriptionsForRouter()}
 
 Decide from meaning and context (not keyword lists):
-- Greetings / thanks / chit-chat with no task → ["none"]
+- Greetings / thanks / chit-chat with no task → {"agents": ["none"]}
 - Pick the minimum specialist set whose domains cover the ask. Prefer a single entity agent for simple reads/counts/filters on that entity.
 - Use "shopify" for Shopify store analytics / ShopifyQL / Sales Channel → Shopify Reports (including “Shopify financial summary”, store revenue, orders on the shop) — not "reports". Never route those to invoice/report tools.
 - Use "reports" only when the user clearly wants WorxStream ERP analytics, charts, trends, overview, or invoice/estimate BI reports — not for a simple count or list of one entity, and not for Shopify store metrics.
 - If the user says both “financial summary” and “Shopify” (or “Shopify reports”), prefer "shopify" only unless they also explicitly ask for company-wide ERP invoices unrelated to the shop.
 - customer vs contact: organizations/accounts → customer; people/leads → contact.
-- Do not invent keys. Respond with ONLY a JSON array of agent keys.`;
+- Do not invent keys. Respond with ONLY JSON: {"agents": ["agent key", ...]}.`;
 }
 
 // ── Route-only (resolve agent keys without running them) ─────────────
@@ -84,20 +90,18 @@ export async function resolveAgentKeys(message, conversationContext = '', priorM
   });
   logContextUsage('Router context', messages, system);
 
-  const routeResponse = await createMessage({
+  const schema = objectSchema({ agents: arraySchema(enumSchema([...agentInstances.keys(), 'none'])) });
+  const routeResponse = await createMessage(withJsonSchema({
     model: getModelForTier('daily'),
     max_tokens: config.anthropic.maxTokens?.router ?? 100,
     system,
     messages,
-  }, { ...usageMeta, phase: 'router', agentKey: 'router' });
+  }, schema), { ...usageMeta, phase: 'router', agentKey: 'router' });
 
-  const routeText = stripJsonCodeFence(routeResponse.content[0]?.text?.trim());
-  let agentKeys;
-  try {
-    agentKeys = JSON.parse(routeText);
-    if (!Array.isArray(agentKeys)) agentKeys = ['none'];
-  } catch {
-    console.warn(`⚠️  Router returned invalid JSON: "${routeText}", defaulting to none`);
+  const reply = readJsonReply(routeResponse);
+  let agentKeys = Array.isArray(reply) ? reply : reply?.agents;
+  if (!Array.isArray(agentKeys)) {
+    console.warn('⚠️  Router reply was not usable, defaulting to none');
     agentKeys = ['none'];
   }
 

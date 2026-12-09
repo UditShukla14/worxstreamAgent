@@ -67,6 +67,8 @@ import {
   TASK_TIERS,
 } from '../../analytics/taskModels.js';
 
+import { AttachmentError, buildAttachments } from '../agents/attachments.js';
+
 const router = Router();
 
 router.use(requireWorxstreamAuth);
@@ -552,7 +554,7 @@ router.post('/stream', async (req, res) => {
   const requestId = randomUUID();
 
   try {
-    const { message, conversation_id, entity_refs, web_search } = req.body || {};
+    const { message, conversation_id, entity_refs, web_search, effort, answer_mode, attachments } = req.body || {};
     if (!message) {
       return res.status(400).json({ success: false, error: 'message is required' });
     }
@@ -568,6 +570,14 @@ router.post('/stream', async (req, res) => {
     }
 
     if (await rejectIfCreditsExhausted(tenant.company_id, res)) return;
+
+    let files;
+    try {
+      files = await buildAttachments(attachments);
+    } catch (error) {
+      if (!(error instanceof AttachmentError)) throw error;
+      return res.status(error.status).json({ success: false, error: error.message });
+    }
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -606,6 +616,9 @@ router.post('/stream', async (req, res) => {
         sseStreamRes: res,
         entityRefs: entity_refs,
         webSearch: web_search === true,
+        effort,
+        answerMode: answer_mode,
+        attachments: files,
         abortSignal: abortController.signal,
       },
     });

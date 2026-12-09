@@ -4,6 +4,7 @@
 
 import { z } from 'zod';
 import { registerTool } from '../server.js';
+import { mergeChanges, updateFields, writeToWorxstream } from './writeHelpers.js';
 import { callWorxstreamAPI } from '../../services/httpClient.js';
 import { getWorxstreamContext } from '../../config/index.js';
 
@@ -151,6 +152,117 @@ export function registerDealTools() {
         method: 'GET',
         endpoint: '/modules/get-pipeline-stages',
         data: { company_id: companyId, user_id: userId, pipeline_id },
+      }));
+    }
+  );
+
+  registerTool(
+    'update_deal',
+    {
+      title: 'Update Deal',
+      description: 'Change fields on an existing deal; only the fields passed are changed. To move it to another pipeline stage use change_deal_stage. This writes data: confirm the deal and the change with the user.',
+      inputSchema: {
+        id: z.number().describe('Deal ID'),
+        title: z.string().optional().describe('Deal title'),
+        deal_amount: z.number().optional().describe('Deal amount'),
+        contact_id: z.number().optional().describe('Contact ID'),
+        deal_owner: z.number().optional().describe('Owner team-member ID'),
+        close_date: z.string().optional().describe('Expected close date YYYY-MM-DD'),
+        priority: z.union([z.string(), z.number()]).optional().describe('Priority'),
+        deal_type: z.union([z.string(), z.number()]).optional().describe('Deal type'),
+        deal_source: z.union([z.string(), z.number()]).optional().describe('Deal source'),
+        custom_number: z.string().optional().describe('Custom deal number'),
+      },
+    },
+    async (input) => updateFields('/transaction/deal/quick-update-deal', input)
+  );
+
+  registerTool(
+    'create_pipeline',
+    {
+      title: 'Create Pipeline',
+      description: 'Create a sales pipeline. Add its stages afterwards with create_pipeline_stage. This writes data: confirm the name with the user first.',
+      inputSchema: {
+        name: z.string().describe('Pipeline name'),
+        is_active: z.boolean().optional().describe('Is active (default: true)'),
+      },
+    },
+    async ({ name, is_active = true }) =>
+      asText(await writeToWorxstream('POST', '/modules/create-pipelines', { name, is_active }))
+  );
+
+  registerTool(
+    'update_pipeline',
+    {
+      title: 'Update Pipeline',
+      description: 'Rename a pipeline or turn it on or off. This writes data: confirm the change with the user.',
+      inputSchema: {
+        id: z.number().describe('Pipeline ID'),
+        name: z.string().describe('Pipeline name (pass the current name if it is not changing)'),
+        is_active: z.boolean().describe('Is active'),
+      },
+    },
+    async (input) => asText(await writeToWorxstream('PUT', '/modules/update-pipelines', input))
+  );
+
+  registerTool(
+    'create_pipeline_stage',
+    {
+      title: 'Create Pipeline Stage',
+      description: 'Add a stage to a pipeline. Check existing stages with list_pipeline_stages to pick sort_order. This writes data: confirm with the user first.',
+      inputSchema: {
+        pipeline_id: z.number().describe('Pipeline ID'),
+        name: z.string().describe('Stage name'),
+        win_probability: z.number().min(0).max(100).describe('Win probability, 0-100'),
+        sort_order: z.number().describe('Position in the pipeline, starting at 1'),
+        color: z.string().optional().describe('Color'),
+      },
+    },
+    async (input) => asText(await writeToWorxstream('POST', '/modules/create-pipeline-stages', {
+      color: null,
+      is_active: true,
+      ...input,
+    }))
+  );
+
+  registerTool(
+    'update_pipeline_stage',
+    {
+      title: 'Update Pipeline Stage',
+      description: 'Change a pipeline stage; only the fields passed are changed. This writes data: confirm the change with the user.',
+      inputSchema: {
+        id: z.number().describe('Stage ID'),
+        pipeline_id: z.number().describe('Pipeline ID'),
+        name: z.string().optional().describe('Stage name'),
+        win_probability: z.number().min(0).max(100).optional().describe('Win probability, 0-100'),
+        sort_order: z.number().optional().describe('Position in the pipeline'),
+        color: z.string().optional().describe('Color'),
+        is_active: z.boolean().optional().describe('Is active'),
+      },
+    },
+    async ({ id, pipeline_id, ...changes }) => {
+      // The endpoint replaces the whole stage, so start from what is saved now.
+      const { companyId, userId } = getWorxstreamContext();
+      const list = await callWorxstreamAPI({
+        method: 'GET',
+        endpoint: '/modules/get-pipeline-stages',
+        data: { company_id: companyId, user_id: userId, pipeline_id },
+      });
+      const saved = list.data?.data?.find?.((stage) => Number(stage.id) === id);
+      if (!saved) {
+        return asText({ success: false, error: list.error || `Stage ${id} was not found on pipeline ${pipeline_id}.` });
+      }
+      const current = {
+        name: saved.name,
+        color: saved.color ?? null,
+        win_probability: Number(saved.winProbability),
+        sort_order: saved.sortOrder,
+        is_active: Boolean(saved.isActive),
+      };
+      return asText(await writeToWorxstream('PUT', '/modules/update-pipeline-stages', {
+        id,
+        pipeline_id,
+        ...mergeChanges(current, changes),
       }));
     }
   );

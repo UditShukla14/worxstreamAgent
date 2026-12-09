@@ -6,8 +6,27 @@
  * pipeline GovernanceAgent. Nova/chat router never sees these keys.
  */
 
+import { arraySchema, enumSchema, nullableSchema, objectSchema, stringSchema } from '../../llm/structuredOutput.js';
+
 export const AEGIS_AGENT_KEY = 'aegis';
 export const VIGIL_AGENT_KEY = 'vigil';
+
+const VERDICT = enumSchema(['pass', 'flag', 'error']);
+
+/** The reply Aegis must give; parseVerdict.js reads it. */
+const GOVERNANCE_OUTPUT_SCHEMA = objectSchema({
+  verdict: VERDICT,
+  findings: arraySchema(objectSchema({
+    check: stringSchema,
+    verdict: VERDICT,
+    severity: nullableSchema(enumSchema(['critical', 'warning', 'info'])),
+    message: stringSchema,
+    detail: stringSchema,
+    policyViolated: nullableSchema(stringSchema),
+    suggestedAction: nullableSchema(stringSchema),
+    relatedEntity: stringSchema,
+  })),
+});
 
 const GOVERNANCE_OUTPUT_CONTRACT = `
 OUTPUT CONTRACT (mandatory):
@@ -52,6 +71,7 @@ export const GOVERNANCE_AGENT_DEFINITIONS = {
     name: 'aegis_agent',
     description: 'Evaluates every active policy and rule against a business event',
     domain: 'governance',
+    outputSchema: GOVERNANCE_OUTPUT_SCHEMA,
     extraTools: [
       'get_estimate_details',
       'get_invoice_details',
