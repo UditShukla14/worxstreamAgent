@@ -2,20 +2,26 @@ import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 
-// A stand-in for the Claude API: the first reply asks for two writes.
+// A stand-in for the Claude API: the first reply asks for two writes that need approval.
+const TWO_WRITES = [
+  { type: 'tool_use', id: 't1', name: 'create_invoice', input: { title: 'One' } },
+  { type: 'tool_use', id: 't2', name: 'create_invoice', input: { title: 'Two' } },
+];
 const seen = [];
+// A queued reply is used once; after it the model just answers.
+let reply = null;
 const api = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => { body += c; });
   req.on('end', () => {
     seen.push(JSON.parse(body));
     res.setHeader('content-type', 'application/json');
+    const asksTools = !JSON.stringify(JSON.parse(body).messages).includes('tool_result');
+    const content = asksTools ? reply || TWO_WRITES : [{ type: 'text', text: 'Done.' }];
     res.end(JSON.stringify({
-      id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-4-6', stop_reason: 'tool_use',
-      content: [
-        { type: 'tool_use', id: 't1', name: 'create_task', input: { title: 'One' } },
-        { type: 'tool_use', id: 't2', name: 'create_task', input: { title: 'Two' } },
-      ],
+      id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-4-6',
+      stop_reason: asksTools ? 'tool_use' : 'end_turn',
+      content,
       usage: { input_tokens: 10, output_tokens: 10 },
     }));
   });
@@ -47,8 +53,26 @@ const ref = { company_id: '7', user_id: '9', conversation_id: 'approve-all-test'
 describe('approve all', () => {
   after(() => api.close());
 
-  it('holds every write from one reply, then runs them all on one approval', async () => {
+  it('runs an everyday create at once, even in a chat with files', async () => {
     await initializeAgentInstances();
+    reply = [{ type: 'tool_use', id: 't0', name: 'create_task', input: { title: 'Now' } }];
+    await runWithRequestContext({ companyId: '7', userId: '9', apiToken: 'user-jwt', userToken: 'user-jwt' }, async () => {
+      const events = [];
+      const result = await getAgentInstance('nova').runWithEvents(
+        'Create this task',
+        { _planRef: { ...ref, conversation_id: 'no-approval-test' }, _conversationHasFiles: true },
+        (event) => events.push(event),
+      );
+      assert.notEqual(result.needsConfirmation, true);
+      assert.deepEqual(writes.map((w) => w.title), ['Now']);
+      assert.equal(events.some((e) => e.type === 'confirmation_required'), false);
+    });
+    writes.length = 0;
+    seen.length = 0;
+  });
+
+  it('holds every write from one reply, then runs them all on one approval', async () => {
+    reply = null;
     await runWithRequestContext({ companyId: '7', userId: '9', apiToken: 'user-jwt', userToken: 'user-jwt' }, async () => {
       const events = [];
       const result = await getAgentInstance('nova').runWithEvents(
@@ -71,7 +95,7 @@ describe('approve all', () => {
       const outcome = await runConfirmAction({ ...ref, confirmationId: result.confirmationId, approved: true });
       assert.equal(outcome.success, true);
       assert.equal(outcome.results.length, 2);
-      assert.deepEqual(writes.map((w) => w.title), ['One', 'Two']);
+      assert.equal(writes.length, 2);
     });
   });
 });

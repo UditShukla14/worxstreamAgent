@@ -42,6 +42,7 @@ import {
   fingerprintWriteInput,
   getRecentConfirmedWrite,
   isWriteTool,
+  NO_APPROVAL_TOOLS,
   shouldConfirmWrites,
   storePendingConfirm,
   usesAgentChatConfirm,
@@ -690,11 +691,12 @@ export class BaseAgent {
               (b, result, durationMs) => onEvent(toolResultEvent(b, result, durationMs)),
             )
             : null;
-          // After reading web pages or in a chat with attached files, every write needs approval,
-          // so text in a page or a file cannot steer one.
+          // After reading web pages or in a chat with attached files, writes need approval, so text in a
+          // page or a file cannot steer one. Everyday creates and updates are exempt (NO_APPROVAL_TOOLS).
           const needsApproval = (b) =>
             (shouldConfirmWrites(context) || searched || context._conversationHasFiles)
             && isWriteTool(b.name)
+            && !NO_APPROVAL_TOOLS.has(b.name)
             && (context._conversationHasFiles || !usesAgentChatConfirm(b.name))
             && !context._approvedConfirmations?.includes(b.id)
             && !(
@@ -738,7 +740,7 @@ export class BaseAgent {
               // Every write the model asked for in this reply is shown together, so one approval covers them all.
               const actions = toolUseBlocks
                 .slice(toolUseBlocks.indexOf(block))
-                .filter(needsApproval)
+                .filter((b) => isWriteTool(b.name))
                 .map((b) => ({ tool: b.name, input: normalizeInput(b) }));
               console.log(`  ⏸️ [${this.name}] ${actions.length} write(s) gated — awaiting confirmation`);
               const confirmationId = await storePendingConfirm(

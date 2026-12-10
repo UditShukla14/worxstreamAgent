@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { isWriteTool, shouldConfirmWrites } from '../../src/nova/agents/pendingConfirm.js';
+import { isWriteTool, NO_APPROVAL_TOOLS, shouldConfirmWrites } from '../../src/nova/agents/pendingConfirm.js';
 
 describe('write confirmation', () => {
   it('identifies write tools by name', () => {
@@ -17,5 +17,17 @@ describe('write confirmation', () => {
     process.env.COWORKER_CONFIRM_WRITES = 'false';
     assert.equal(shouldConfirmWrites({}), false);
     process.env.COWORKER_CONFIRM_WRITES = prev;
+  });
+});
+
+describe('writes without approval', () => {
+  it('covers the everyday creates and updates', () => {
+    for (const name of ['create_task', 'update_deal', 'create_customer', 'update_pipeline_stage', 'save_goal', 'create_product']) {
+      assert.equal(NO_APPROVAL_TOOLS.has(name), true, name);
+    }
+  });
+
+  it('never covers deletes, sends or money documents', () => {
+    for (const name of NO_APPROVAL_TOOLS) assert.doesNotMatch(name, /delete|send|invoice|bill|payment/);
   });
 });
