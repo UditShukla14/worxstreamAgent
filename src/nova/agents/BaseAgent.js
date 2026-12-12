@@ -41,11 +41,12 @@ import { appendPlaybookToPrompt } from './playbooks.js';
 import {
   fingerprintWriteInput,
   getRecentConfirmedWrite,
+  isWorkspacesReadTool,
   isWriteTool,
-  NO_APPROVAL_TOOLS,
   shouldConfirmWrites,
   storePendingConfirm,
   usesAgentChatConfirm,
+  writeNeedsApproval,
 } from './pendingConfirm.js';
 import { COWORKER_SHARED_RULES, stripDuplicatedSharedRules } from './coworkerRules.js';
 import { extractTurnAgentTranscript } from './agentTranscript.js';
@@ -352,6 +353,7 @@ export class BaseAgent {
     const tools = webSearch ? [...this.getTools(), webSearchTool()] : this.getTools();
     const citations = new Map();
     let searched = false;
+    let untrustedWorkspacesRead = false; // a Workspaces read in this run: page text is written by company members
     const history = Array.isArray(context._conversationHistory)
       ? context._conversationHistory.filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
       : [];
@@ -694,15 +696,7 @@ export class BaseAgent {
           // After reading web pages or in a chat with attached files, writes need approval, so text in a
           // page or a file cannot steer one. Everyday creates and updates are exempt (NO_APPROVAL_TOOLS).
           const needsApproval = (b) =>
-            (shouldConfirmWrites(context) || searched || context._conversationHasFiles)
-            && isWriteTool(b.name)
-            && !NO_APPROVAL_TOOLS.has(b.name)
-            && (context._conversationHasFiles || !usesAgentChatConfirm(b.name))
-            && !context._approvedConfirmations?.includes(b.id)
-            && !(
-              context._scheduledDelivery === true
-              && (b.name === 'send_email' || b.name === 'send_sms')
-            );
+            writeNeedsApproval({ toolName: b.name, blockId: b.id, context, searched, untrustedRead: untrustedWorkspacesRead });
           for (const block of toolUseBlocks) {
             // Stop between tool calls; one already in flight is allowed to finish.
             if (isAborted()) return abortedResult();
@@ -797,6 +791,8 @@ export class BaseAgent {
                 userMessage: message,
               });
             const toolDuration = pre ? pre.durationMs : Date.now() - toolStart;
+
+            if (isWorkspacesReadTool(block.name)) untrustedWorkspacesRead = true;
 
             if (block.name === 'draft_sms' && result?.success !== false) {
               draftedSmsThisRun = true;

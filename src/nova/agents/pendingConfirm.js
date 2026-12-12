@@ -60,6 +60,29 @@ export function isWriteTool(toolName) {
   return false;
 }
 
+/** Workspaces pages and rows can be written by any company member, so reading them is reading untrusted content. */
+export function isWorkspacesReadTool(toolName) {
+  const n = String(toolName || '').toLowerCase();
+  return n.startsWith('workspaces_') && !isWriteTool(n);
+}
+
+/**
+ * Whether a write tool call must wait for the user's yes. `searched` and `untrustedRead` mean the turn has read
+ * content someone else wrote (web pages, Workspaces), so that text cannot steer a write; `NO_APPROVAL_TOOLS` creates
+ * and updates stay exempt.
+ */
+export function writeNeedsApproval({ toolName, blockId, context = {}, searched = false, untrustedRead = false }) {
+  return (shouldConfirmWrites(context) || searched || untrustedRead || Boolean(context._conversationHasFiles))
+    && isWriteTool(toolName)
+    && !NO_APPROVAL_TOOLS.has(toolName)
+    && (Boolean(context._conversationHasFiles) || !usesAgentChatConfirm(toolName))
+    && !context._approvedConfirmations?.includes(blockId)
+    && !(
+      context._scheduledDelivery === true
+      && (toolName === 'send_email' || toolName === 'send_sms')
+    );
+}
+
 /**
  * Tools whose confirmation is owned by the agent chat flow (draft → user says
  * confirm → send), not COWORKER_CONFIRM_WRITES / UI pending_confirmation.

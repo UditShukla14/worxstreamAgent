@@ -43,13 +43,23 @@ export function normaliseColumns(input, existingIds = new Set(['name'])) {
     const col = { id, name, type };
     if (OPTION_TYPES.includes(type)) {
       const optIds = new Set();
-      col.options = (Array.isArray(c.options) ? c.options : []).slice(0, 100).map((o, j) => {
+      const raw = Array.isArray(c.options) ? c.options : [];
+      if (raw.length > 100) throw new Error(`Column "${name}": at most 100 options.`);
+      col.options = raw.map((o, j) => {
         const label = typeof o === 'string' ? o : o?.label;
-        if (typeof label !== 'string' || !label.trim()) throw new Error(`Column "${name}": every option needs a label.`);
-        let oid = (typeof o === 'object' && o?.id) || slug(label) || `opt_${j + 1}`;
-        if (optIds.has(oid)) oid = `${oid}_${j + 1}`;
+        if (typeof label !== 'string' || !label.trim() || label.trim().length > 100) throw new Error(`Column "${name}": every option needs a label of up to 100 characters.`);
+        const color = (typeof o === 'object' && o?.color) || 'gray';
+        if (typeof color !== 'string' || !color.trim() || color.length > 20) throw new Error(`Column "${name}": an option colour is at most 20 characters.`);
+        const wanted = (typeof o === 'object' && o?.id) || slug(label) || `opt_${j + 1}`;
+        if (typeof o === 'object' && o?.id && !ID_RE.test(wanted)) throw new Error(`Column "${name}": option id "${wanted}" must match ${ID_RE}.`);
+        // De-duplicate with a numeric suffix, re-checking each candidate (and the 40-character cap) until it is free.
+        let oid = wanted.slice(0, 40);
+        for (let n = 2; optIds.has(oid); n++) {
+          const suffix = `_${n}`;
+          oid = `${wanted.slice(0, 40 - suffix.length)}${suffix}`;
+        }
         optIds.add(oid);
-        return { id: oid, label: label.trim(), color: (typeof o === 'object' && o?.color) || 'gray' };
+        return { id: oid, label: label.trim(), color };
       });
     }
     return col;
@@ -239,7 +249,7 @@ export function registerWorkspacesTools() {
         if (e.code === 'WOULD_DROP_FILES') {
           return asText({ ok: false, code: e.code, message: 'The page has files or images that replace would remove. Append instead, or ask the user to confirm and then retry with force: true.' });
         }
-        if (e.code === 'REVISION_CONFLICT' || e.status === 409) {
+        if (e.code === 'REVISION_CONFLICT') {
           return asText({ ok: false, code: 'REVISION_CONFLICT', message: 'The page changed since you read it. Re-read it with workspaces_get_page and retry.' });
         }
         throw e;

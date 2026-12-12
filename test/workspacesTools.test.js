@@ -329,4 +329,49 @@ describe('workspaces tools', () => {
       assert.equal(calls.length, 0);
     });
   });
+
+  describe('untrusted Workspaces reads', () => {
+    it('after a Workspaces read, trash/share/write_page are held; creates and row updates stay exempt', async () => {
+      const { writeNeedsApproval } = await import('../src/nova/agents/pendingConfirm.js');
+      const held = ['workspaces_trash', 'workspaces_share', 'workspaces_write_page'];
+      for (const n of held) {
+        assert.equal(writeNeedsApproval({ toolName: n, blockId: 'b', context: {}, untrustedRead: true }), true, n);
+        assert.equal(writeNeedsApproval({ toolName: n, blockId: 'b', context: {} }), false, `${n} without a read`);
+      }
+      for (const n of ['workspaces_create_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row']) {
+        assert.equal(writeNeedsApproval({ toolName: n, blockId: 'b', context: {}, untrustedRead: true }), false, n);
+      }
+      // already approved in this conversation: not held again
+      assert.equal(writeNeedsApproval({ toolName: 'workspaces_trash', blockId: 'b', context: { _approvedConfirmations: ['b'] }, untrustedRead: true }), false);
+    });
+
+    it('only workspaces reads count as untrusted reads; other tools behave as before', async () => {
+      const { isWorkspacesReadTool, writeNeedsApproval } = await import('../src/nova/agents/pendingConfirm.js');
+      for (const n of ['workspaces_get_page', 'workspaces_search', 'workspaces_query_rows', 'workspaces_get_database', 'workspaces_list_templates']) assert.equal(isWorkspacesReadTool(n), true, n);
+      for (const n of ['workspaces_trash', 'list_invoices', 'get_customer', 'delete_invoice']) assert.equal(isWorkspacesReadTool(n), false, n);
+      assert.equal(writeNeedsApproval({ toolName: 'delete_invoice', blockId: 'b', context: {} }), false);
+      assert.equal(writeNeedsApproval({ toolName: 'delete_invoice', blockId: 'b', context: {}, searched: true }), true);
+      assert.equal(writeNeedsApproval({ toolName: 'update_customer', blockId: 'b', context: {}, untrustedRead: true }), false);
+    });
+  });
+
+  describe('column options and write_page error codes', () => {
+    it('option ids stay unique and within 40 characters; invalid options are rejected', async () => {
+      const { normaliseColumns } = await import('../src/mcp/tools/workspaces.js');
+      const [col] = normaliseColumns([{ name: 'S', type: 'select', options: ['a', 'a_2', 'a', 'a', 'x'.repeat(60), 'x'.repeat(60)] }]);
+      const ids = col.options.map((o) => o.id);
+      assert.equal(new Set(ids).size, ids.length);
+      assert.ok(ids.every((i) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(i)), ids.join());
+      assert.throws(() => normaliseColumns([{ name: 'S', type: 'select', options: ['y'.repeat(101)] }]), /100/);
+      assert.throws(() => normaliseColumns([{ name: 'S', type: 'select', options: [{ label: 'ok', color: 'c'.repeat(21) }] }]), /20/);
+      assert.throws(() => normaliseColumns([{ name: 'S', type: 'select', options: [{ id: 'bad id', label: 'ok' }] }]), /option id/);
+    });
+
+    it('a 409 with another code is not reported as a revision conflict', async () => {
+      respond = async () => { const e = new Error('x'); e.response = { status: 409, data: { error: { code: 'NOT_TRASHED', message: 'Other' } } }; throw e; };
+      const r = await run('workspaces_write_page', { id: 'p', markdown: 'x', mode: 'replace', revision: 1 });
+      assert.equal(r.success, false);
+      assert.match(r.error, /Other/);
+    });
+  });
 });
