@@ -36,11 +36,14 @@ const stubHttp = async (opts) => {
   return respond(opts);
 };
 
-const run = (name, input) =>
-  runWithRequestContext(
+// Successful results come back wrapped as { success, data }; unwrap them, keep failures as they are.
+const run = async (name, input) => {
+  const r = await runWithRequestContext(
     { companyId: '42', userId: '7', apiToken: 'user-jwt', userToken: 'user-jwt' },
     () => executeMcpTool(name, input),
   );
+  return r.success === true && 'data' in r ? r.data : r;
+};
 
 describe('workspaces tools', () => {
   beforeEach(() => {
@@ -127,5 +130,203 @@ describe('workspaces tools', () => {
       const tool = getToolRegistrySnapshot().find((t) => t.name === name);
       assert.equal(tool.capabilities.safety, 'read', name);
     }
+  });
+
+  describe('approval and parallel classification', () => {
+    const WRITES = ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row', 'workspaces_share', 'workspaces_trash'];
+    const READS = ['workspaces_search', 'workspaces_get_page', 'workspaces_list_templates', 'workspaces_get_database', 'workspaces_query_rows'];
+
+    it('every one of the 12 tools is classified, and writes are held except plain creates and row updates', async () => {
+      const { isWriteTool, NO_APPROVAL_TOOLS } = await import('../src/nova/agents/pendingConfirm.js');
+      assert.equal(WRITES.length + READS.length, EXPECTED.length);
+      for (const n of WRITES) assert.equal(isWriteTool(n), true, n);
+      for (const n of READS) assert.equal(isWriteTool(n), false, n);
+      const held = WRITES.filter((n) => !NO_APPROVAL_TOOLS.has(n)).sort();
+      assert.deepEqual(held, ['workspaces_share', 'workspaces_trash', 'workspaces_write_page']);
+    });
+
+    it('writes are never run in parallel, reads are', async () => {
+      const { isParallelSafeTool } = await import('../src/nova/agents/BaseAgent.js');
+      for (const n of WRITES) assert.equal(isParallelSafeTool(n), false, n);
+      for (const n of READS) assert.equal(isParallelSafeTool(n), true, n);
+    });
+  });
+
+  describe('workspaces_write_page', () => {
+    it('replace without a revision makes no request and says why', async () => {
+      const r = await run('workspaces_write_page', { id: 'p', markdown: 'x', mode: 'replace' });
+      assert.equal(calls.length, 0);
+      assert.equal(r.code, 'REVISION_REQUIRED');
+    });
+
+    it('replace sends the given revision and never an automatic force', async () => {
+      await run('workspaces_write_page', { id: 'p', markdown: 'x', mode: 'replace', revision: 4 });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].data, { markdown: 'x', mode: 'replace', revision: 4 });
+    });
+
+    it('force goes through only when the model sets it', async () => {
+      await run('workspaces_write_page', { id: 'p', markdown: 'x', mode: 'replace', revision: 4, force: true });
+      assert.deepEqual(calls[0].data, { markdown: 'x', mode: 'replace', revision: 4, force: true });
+    });
+
+    it('append sends no revision or force', async () => {
+      await run('workspaces_write_page', { id: 'p', markdown: 'x', mode: 'append' });
+      assert.deepEqual(calls[0].data, { markdown: 'x', mode: 'append' });
+    });
+
+    it('maps WOULD_DROP_FILES and a revision conflict to clear messages', async () => {
+      const fail = (status, code) => async () => { const e = new Error('boom'); e.response = { status, data: { error: { code, message: 'server text' } } }; throw e; };
+      respond = fail(409, 'WOULD_DROP_FILES');
+      let r = await run('workspaces_write_page', { id: 'p', markdown: 'x', mode: 'replace', revision: 1 });
+      assert.equal(r.code, 'WOULD_DROP_FILES');
+      assert.match(r.message, /append/i);
+      respond = fail(409, 'REVISION_CONFLICT');
+      r = await run('workspaces_write_page', { id: 'p', markdown: 'x', mode: 'replace', revision: 1 });
+      assert.equal(r.code, 'REVISION_CONFLICT');
+      assert.match(r.message, /re-read/i);
+    });
+  });
+
+  describe('workspaces_get_page', () => {
+    it('returns the revision and truncates long pages with a note', async () => {
+      respond = async () => ({ data: { markdown: 'a'.repeat(25_000), revision: 7 } });
+      const r = await run('workspaces_get_page', { id: 'p' });
+      assert.equal(r.revision, 7);
+      assert.equal(r.markdown.length, 20_000);
+      assert.equal(r.truncated, true);
+      assert.match(r.note, /offset 20000/);
+      const next = await run('workspaces_get_page', { id: 'p', offset: 20_000 });
+      assert.equal(next.markdown.length, 5_000);
+      assert.equal(next.truncated, false);
+    });
+  });
+
+  describe('workspaces_query_rows and search', () => {
+    it('caps rows at 100 by default and passes the server truncated flag', async () => {
+      respond = async () => ({ data: { rows: Array.from({ length: 150 }, (_, i) => ({ id: `r${i}` })), truncated: true, ignored: [] } });
+      const r = await run('workspaces_query_rows', { databaseId: 'db' });
+      assert.equal(r.rows.length, 100);
+      assert.equal(r.total, 150);
+      assert.match(r.note, /50 more rows/);
+      assert.equal(r.serverTruncated, true);
+      const page2 = await run('workspaces_query_rows', { databaseId: 'db', offset: 100, limit: 100 });
+      assert.equal(page2.rows.length, 50);
+    });
+
+    it('passes X-Search-Partial through', async () => {
+      respond = async () => ({ data: [{ id: 'a' }], headers: { 'x-search-partial': '1' } });
+      const r = await run('workspaces_search', { query: 'x' });
+      assert.equal(r.partial, true);
+      assert.match(r.note, /partial/i);
+      respond = async () => ({ data: [], headers: {} });
+      assert.equal((await run('workspaces_search', { query: 'x' })).partial, false);
+    });
+  });
+
+  describe('workspaces_create_database', () => {
+    it('sample rows default off and can be turned on', async () => {
+      respond = async () => ({ data: { id: 'd1' } });
+      await run('workspaces_create_database', { templateId: 'projects' });
+      assert.equal(calls[0].data.withSampleRows, false);
+      await run('workspaces_create_database', { templateId: 'projects', withSampleRows: true });
+      assert.equal(calls[1].data.withSampleRows, true);
+    });
+
+    it('adds columns through the schema endpoint with the current revision, keeping existing columns', async () => {
+      respond = async (o) => {
+        if (o.method === 'POST') return { data: { id: 'd1', title: 'T' } };
+        if (o.method === 'GET') return { data: { id: 'd1', revision: 3, schema: { columns: [{ id: 'name', name: 'Name', type: 'text' }] } } };
+        return { data: { id: 'd1', revision: 4 } };
+      };
+      await run('workspaces_create_database', {
+        title: 'T',
+        columns: [{ name: 'Due date', type: 'date' }, { name: 'Stage', type: 'select', options: ['Open', { label: 'Done', color: 'green' }] }],
+      });
+      const patch = calls.find((c) => c.method === 'PATCH');
+      assert.equal(patch.url, 'http://workspaces.test/api/workspaces/databases/d1/schema');
+      assert.equal(patch.data.revision, 3);
+      assert.deepEqual(patch.data.columns.map((c) => c.id), ['name', 'due_date', 'stage']);
+      assert.deepEqual(patch.data.columns[2].options, [{ id: 'open', label: 'Open', color: 'gray' }, { id: 'done', label: 'Done', color: 'green' }]);
+    });
+
+    it('rejects bad column specs before creating anything', async () => {
+      for (const columns of [[{ name: 'X', type: 'nope' }], [{ name: '' }], [{ name: 'a' }, { name: 'a' }], [{ name: 'Name' }]]) {
+        calls = [];
+        const r = await run('workspaces_create_database', { title: 'T', columns });
+        assert.equal(r.success, false);
+        assert.equal(calls.length, 0);
+      }
+    });
+  });
+
+  describe('workspaces_create_page', () => {
+    it('writes the body without force, and trashes the page when the body fails', async () => {
+      respond = async (o) => (o.method === 'PUT' ? Promise.reject(new Error('nope')) : { data: { id: 'p9', revision: 0 } });
+      const r = await run('workspaces_create_page', { title: 'T', markdown: '# x' });
+      assert.equal(r.success, false);
+      assert.match(r.error, /trash/i);
+      const put = calls.find((c) => c.method === 'PUT');
+      assert.deepEqual(put.data, { markdown: '# x', mode: 'replace', revision: 0 });
+      assert.ok(calls.some((c) => c.url.endsWith('/items/p9/trash')));
+    });
+  });
+
+  describe('share, update_row, trash and errors', () => {
+    it('share does not stop inheriting unless asked', async () => {
+      respond = async () => ({ data: { access: { inherit: true, people: [], general: 'invited', generalRole: 'view' } } });
+      const r = await run('workspaces_share', { id: 'p', userId: 5, role: 'view' });
+      assert.equal(r.code, 'INHERITING');
+      assert.equal(calls.length, 1);
+      calls = [];
+      respond = async (o) => (o.method === 'GET'
+        ? { data: { access: { inherit: true, people: [], general: 'invited', generalRole: 'view' } } }
+        : { data: { access: { inherit: false, people: [{ userId: 1, role: 'full' }], general: 'invited', generalRole: 'view' } } });
+      await run('workspaces_share', { id: 'p', userId: 5, role: 'view', stopInheriting: true });
+      assert.deepEqual(calls[1].data, { inherit: false });
+      assert.deepEqual(calls[2].data.people, [{ userId: 1, role: 'full' }, { userId: 5, role: 'view' }]);
+    });
+
+    it('update_row reads the revision first and patches with it', async () => {
+      respond = async (o) => (o.method === 'GET' ? { data: { revision: 6 } } : { data: { ok: true } });
+      await run('workspaces_update_row', { rowId: 'r1', title: 'New' });
+      assert.equal(calls[1].method, 'PATCH');
+      assert.deepEqual(calls[1].data, { revision: 6, title: 'New' });
+    });
+
+    it('trash falls back to the rows endpoint only on USE_ROWS_API', async () => {
+      const fail = (code) => async (o) => {
+        if (o.url.includes('/items/')) { const e = new Error('x'); e.response = { status: 400, data: { error: { code, message: 'm' } } }; throw e; }
+        return { data: { ok: true } };
+      };
+      respond = fail('USE_ROWS_API');
+      await run('workspaces_trash', { id: 'r1' });
+      assert.ok(calls.some((c) => c.url.endsWith('/rows/r1/trash')));
+      calls = [];
+      respond = fail('BAD_REQUEST');
+      const r = await run('workspaces_trash', { id: 'r1' });
+      assert.equal(r.success, false);
+      assert.ok(!calls.some((c) => c.url.includes('/rows/')));
+    });
+
+    it('server errors carry status and code; network errors hide the host', async () => {
+      respond = async () => { const e = new Error('x'); e.response = { status: 403, data: { error: { code: 'FORBIDDEN', message: 'No.' } } }; throw e; };
+      let r = await run('workspaces_get_database', { id: 'd' });
+      assert.match(r.error, /No\. \(HTTP 403, FORBIDDEN\)/);
+      respond = async () => { const e = new Error('connect ECONNREFUSED 10.0.0.5:8080'); e.code = 'ECONNREFUSED'; throw e; };
+      r = await run('workspaces_get_database', { id: 'd' });
+      assert.doesNotMatch(r.error, /10\.0\.0\.5|8080/);
+      assert.match(r.error, /not reachable/);
+      respond = async () => { const e = new Error('timeout of 30000ms exceeded'); e.code = 'ECONNABORTED'; throw e; };
+      r = await run('workspaces_get_database', { id: 'd' });
+      assert.match(r.error, /in time/);
+    });
+
+    it('a missing company is reported without a request', async () => {
+      const noCompany = await runWithRequestContext({ apiToken: 'user-jwt', userToken: 'user-jwt' }, () => executeMcpTool('workspaces_get_database', { id: 'd' }));
+      assert.equal(noCompany.success, false);
+      assert.match(noCompany.error, /company/i);
+      assert.equal(calls.length, 0);
+    });
   });
 });

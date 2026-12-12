@@ -16,6 +16,53 @@ const asText = (result) => ({ content: [{ type: 'text', text: JSON.stringify(res
 const read = (action) => ({ domain: 'workspaces', entity: 'workspaces', action, safety: 'read' });
 const write = (action) => ({ domain: 'workspaces', entity: 'workspaces', action, safety: 'write' });
 
+const MAX_TEXT = 20_000;
+const DEFAULT_ROWS = 100;
+const MAX_ROWS = 500;
+const MAX_COLUMNS = 30;
+const COLUMN_TYPES = ['text', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'checkbox', 'url', 'email', 'phone', 'files'];
+const OPTION_TYPES = ['select', 'multi_select', 'status'];
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
+const slug = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 39);
+
+/** Validates the model's column specs into the server's column shape. Throws a clear message. */
+export function normaliseColumns(input, existingIds = new Set(['name'])) {
+  if (!Array.isArray(input) || !input.length) throw new Error('columns must be a non-empty list.');
+  if (input.length > MAX_COLUMNS) throw new Error(`At most ${MAX_COLUMNS} columns can be added at once.`);
+  const seen = new Set(existingIds);
+  return input.map((raw, i) => {
+    const c = raw && typeof raw === 'object' ? raw : {};
+    const name = typeof c.name === 'string' ? c.name.trim() : '';
+    if (!name || name.length > 100) throw new Error(`Column ${i + 1}: name is required (up to 100 characters).`);
+    const type = c.type ?? 'text';
+    if (!COLUMN_TYPES.includes(type)) throw new Error(`Column "${name}": type must be one of ${COLUMN_TYPES.join(', ')}.`);
+    const id = c.id ?? (slug(name) || `col_${i + 1}`);
+    if (!ID_RE.test(id)) throw new Error(`Column "${name}": id must match ${ID_RE}.`);
+    if (seen.has(id)) throw new Error(`Column "${name}": the id "${id}" is already used.`);
+    seen.add(id);
+    const col = { id, name, type };
+    if (OPTION_TYPES.includes(type)) {
+      const optIds = new Set();
+      col.options = (Array.isArray(c.options) ? c.options : []).slice(0, 100).map((o, j) => {
+        const label = typeof o === 'string' ? o : o?.label;
+        if (typeof label !== 'string' || !label.trim()) throw new Error(`Column "${name}": every option needs a label.`);
+        let oid = (typeof o === 'object' && o?.id) || slug(label) || `opt_${j + 1}`;
+        if (optIds.has(oid)) oid = `${oid}_${j + 1}`;
+        optIds.add(oid);
+        return { id: oid, label: label.trim(), color: (typeof o === 'object' && o?.color) || 'gray' };
+      });
+    }
+    return col;
+  });
+}
+
+const clip = (text, offset = 0, limit = MAX_TEXT) => {
+  const total = text.length;
+  const slice = text.slice(offset, offset + limit);
+  const truncated = offset + limit < total;
+  return { text: slice, total, truncated };
+};
+
 /** Injectable for tests (same pattern as mailBackendClient). */
 let http = axios;
 
@@ -28,7 +75,7 @@ export function setWorkspacesHttpClient(client) {
  * Call the Workspaces HTTP API with the request bearer and company.
  * @param {{ method: string, path: string, query?: object, body?: unknown }} opts
  */
-export async function callWorkspacesAPI({ method, path, query, body }) {
+export async function callWorkspacesAPI({ method, path, query, body, withHeaders = false }) {
   const base = (config.workspaces?.baseUrl || '').replace(/\/+$/, '');
   if (!base) {
     throw new Error('Workspaces API is not configured (set WORKSPACES_API_URL).');
@@ -53,15 +100,24 @@ export async function callWorkspacesAPI({ method, path, query, body }) {
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
     });
-    return res.data;
+    return withHeaders ? { data: res.data, headers: res.headers ?? {} } : res.data;
   } catch (error) {
-    const msg =
-      error.response?.data?.error?.message ||
-      error.response?.data?.message ||
-      error.message ||
-      'Workspaces request failed.';
+    const status = error.response?.status;
+    const code = error.response?.data?.error?.code;
+    let msg;
+    if (!error.response) {
+      // Network failures can carry the internal host:port; the model gets a generic message.
+      msg = error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT' || /timeout/i.test(error.message || '')
+        ? 'Workspaces did not answer in time. Try again shortly.'
+        : 'Workspaces is not reachable right now.';
+    } else {
+      const base =
+        error.response.data?.error?.message || error.response.data?.message || 'Workspaces request failed.';
+      msg = `${base} (HTTP ${status}${code ? `, ${code}` : ''})`;
+    }
     const err = new Error(msg);
-    err.status = error.response?.status;
+    err.status = status;
+    err.code = code;
     err.data = error.response?.data;
     throw err;
   }
@@ -72,23 +128,49 @@ export function registerWorkspacesTools() {
     'workspaces_search',
     {
       title: 'Search Workspaces',
-      description: `${PREFIX}Search pages, databases and rows by text.${MODULE_NOTE}`,
+      description: `${PREFIX}Search pages, databases and rows by text. If the result says it is partial, older matches may be missing.${MODULE_NOTE}`,
       inputSchema: { query: z.string().describe('Search text') },
       capabilities: read('list'),
     },
-    async ({ query }) => asText(await callWorkspacesAPI({ method: 'GET', path: '/api/workspaces/search', query: { q: query } })),
+    async ({ query }) => {
+      const { data, headers } = await callWorkspacesAPI({
+        method: 'GET',
+        path: '/api/workspaces/search',
+        query: { q: query },
+        withHeaders: true,
+      });
+      const partial = Boolean(headers['x-search-partial'] ?? headers['X-Search-Partial']);
+      return asText({
+        results: data,
+        partial,
+        ...(partial ? { note: 'Partial results: the search budget ran out, so older matches may be missing. Narrow the query.' } : {}),
+      });
+    },
   );
 
   registerTool(
     'workspaces_get_page',
     {
       title: 'Get Workspaces Page',
-      description: `${PREFIX}Get a page or row as Markdown (title lives on the item; body is Markdown).${MODULE_NOTE}`,
-      inputSchema: { id: z.string().describe('Page or row id') },
+      description: `${PREFIX}Get a page or row as Markdown (title lives on the item). Returns the page's \`revision\`: pass it to workspaces_write_page when replacing. Long pages are cut at \`limit\` characters; use \`offset\` to read on.${MODULE_NOTE}`,
+      inputSchema: {
+        id: z.string().describe('Page or row id'),
+        offset: z.number().int().min(0).optional().describe('Character offset to start from (default 0)'),
+        limit: z.number().int().min(1).max(MAX_TEXT).optional().describe(`Characters to return (default and max ${MAX_TEXT})`),
+      },
       capabilities: read('get'),
     },
-    async ({ id }) =>
-      asText(await callWorkspacesAPI({ method: 'GET', path: `/api/workspaces/items/${encodeURIComponent(id)}/markdown` })),
+    async ({ id, offset = 0, limit = MAX_TEXT }) => {
+      const page = await callWorkspacesAPI({ method: 'GET', path: `/api/workspaces/items/${encodeURIComponent(id)}/markdown` });
+      const { text, total, truncated } = clip(String(page.markdown ?? ''), offset, limit);
+      return asText({
+        markdown: text,
+        revision: page.revision,
+        totalChars: total,
+        truncated,
+        ...(truncated ? { note: `Truncated: ${total - offset - text.length} more characters. Call again with offset ${offset + text.length}.` } : {}),
+      });
+    },
   );
 
   registerTool(
@@ -110,11 +192,18 @@ export function registerWorkspacesTools() {
         body: { kind: 'page', title, ...(parentId ? { parentId } : {}) },
       });
       if (markdown) {
-        await callWorkspacesAPI({
-          method: 'PUT',
-          path: `/api/workspaces/items/${encodeURIComponent(created.id)}/markdown`,
-          body: { markdown, mode: 'replace', revision: created.revision ?? 0, force: true },
-        });
+        try {
+          const written = await callWorkspacesAPI({
+            method: 'PUT',
+            path: `/api/workspaces/items/${encodeURIComponent(created.id)}/markdown`,
+            body: { markdown, mode: 'replace', revision: created.revision ?? 0 },
+          });
+          return asText({ ...created, revision: written.revision ?? created.revision });
+        } catch (e) {
+          // Do not leave an empty page behind: it is moved to the trash (restorable).
+          await callWorkspacesAPI({ method: 'POST', path: `/api/workspaces/items/${encodeURIComponent(created.id)}/trash` }).catch(() => undefined);
+          throw new Error(`The page was created but its content could not be written, so it was moved to the trash. ${e.message}`);
+        }
       }
       return asText(created);
     },
@@ -124,30 +213,37 @@ export function registerWorkspacesTools() {
     'workspaces_write_page',
     {
       title: 'Write Workspaces Page',
-      description: `${PREFIX}Replace or append Markdown on a page. Prefer append when the page has images or files.${MODULE_NOTE}`,
+      description: `${PREFIX}Replace or append Markdown on a page. Replace REQUIRES \`revision\` from workspaces_get_page. If the page has images or files, replace is refused: append instead, or set \`force: true\` only after the user has confirmed that those files may be removed.${MODULE_NOTE}`,
       inputSchema: {
         id: z.string().describe('Page id'),
         markdown: z.string().describe('Markdown to write'),
-        mode: z.enum(['replace', 'append']).describe('replace needs the current revision; append adds blocks'),
+        mode: z.enum(['replace', 'append']).describe('replace needs the revision you read; append adds blocks'),
+        revision: z.number().int().min(0).optional().describe('Revision returned by workspaces_get_page (required for replace)'),
+        force: z.boolean().optional().describe('Allow replace to remove images/files. Only with explicit user confirmation.'),
       },
       capabilities: write('update'),
     },
-    async ({ id, markdown, mode }) => {
-      let revision;
-      if (mode === 'replace') {
-        const cur = await callWorkspacesAPI({
-          method: 'GET',
-          path: `/api/workspaces/items/${encodeURIComponent(id)}/markdown`,
-        });
-        revision = cur.revision;
+    async ({ id, markdown, mode, revision, force }) => {
+      if (mode === 'replace' && revision === undefined) {
+        return asText({ ok: false, code: 'REVISION_REQUIRED', message: 'Replace needs the page revision. Call workspaces_get_page first and pass its revision.' });
       }
-      return asText(
-        await callWorkspacesAPI({
-          method: 'PUT',
-          path: `/api/workspaces/items/${encodeURIComponent(id)}/markdown`,
-          body: { markdown, mode, ...(revision !== undefined ? { revision, force: true } : {}) },
-        }),
-      );
+      try {
+        return asText(
+          await callWorkspacesAPI({
+            method: 'PUT',
+            path: `/api/workspaces/items/${encodeURIComponent(id)}/markdown`,
+            body: { markdown, mode, ...(mode === 'replace' ? { revision } : {}), ...(force === true ? { force: true } : {}) },
+          }),
+        );
+      } catch (e) {
+        if (e.code === 'WOULD_DROP_FILES') {
+          return asText({ ok: false, code: e.code, message: 'The page has files or images that replace would remove. Append instead, or ask the user to confirm and then retry with force: true.' });
+        }
+        if (e.code === 'REVISION_CONFLICT' || e.status === 409) {
+          return asText({ ok: false, code: 'REVISION_CONFLICT', message: 'The page changed since you read it. Re-read it with workspaces_get_page and retry.' });
+        }
+        throw e;
+      }
     },
   );
 
@@ -166,37 +262,52 @@ export function registerWorkspacesTools() {
     'workspaces_create_database',
     {
       title: 'Create Workspaces Database',
-      description: `${PREFIX}Create a database from a template id, or an empty database (optional title/parentId). Prefer templates when possible.${MODULE_NOTE}`,
+      description: `${PREFIX}Create a database from a template id, or an empty database (optional title/parentId), optionally adding columns (name, type, options). Prefer templates when possible. Sample rows are off unless withSampleRows is true.${MODULE_NOTE}`,
       inputSchema: {
         templateId: z.string().optional().describe('Template id from workspaces_list_templates'),
         title: z.string().optional().describe('Database title'),
         parentId: z.string().optional().describe('Parent page id'),
-        columns: z.array(z.record(z.unknown())).optional().describe('Reserved; prefer templates'),
+        columns: z
+          .array(z.object({
+            name: z.string(),
+            type: z.string().optional().describe(`One of ${COLUMN_TYPES.join(', ')} (default text)`),
+            options: z.array(z.union([z.string(), z.object({ label: z.string(), color: z.string().optional() })])).optional(),
+          }))
+          .optional()
+          .describe(`Extra columns to add (at most ${MAX_COLUMNS}); the name column always exists`),
+        withSampleRows: z.boolean().optional().describe('Add the template\'s sample rows (default false)'),
       },
       capabilities: write('create'),
     },
-    async ({ templateId, title, parentId, columns: _columns } = {}) => {
-      if (templateId) {
-        return asText(
-          await callWorkspacesAPI({
+    async ({ templateId, title, parentId, columns, withSampleRows = false } = {}) => {
+      const extra = columns?.length ? normaliseColumns(columns) : null; // validate before anything is created
+      const created = templateId
+        ? await callWorkspacesAPI({
             method: 'POST',
             path: '/api/workspaces/databases/from-template',
-            body: {
-              templateId,
-              ...(title ? { title } : {}),
-              ...(parentId ? { parentId } : {}),
-              withSampleRows: true,
-            },
-          }),
-        );
+            body: { templateId, ...(title ? { title } : {}), ...(parentId ? { parentId } : {}), withSampleRows },
+          })
+        : await callWorkspacesAPI({
+            method: 'POST',
+            path: '/api/workspaces/items',
+            body: { kind: 'database', ...(title ? { title } : {}), ...(parentId ? { parentId } : {}) },
+          });
+      if (!extra) return asText(created);
+      try {
+        const cur = await callWorkspacesAPI({ method: 'GET', path: `/api/workspaces/items/${encodeURIComponent(created.id)}` });
+        const existing = cur.schema?.columns ?? [];
+        const ids = new Set(existing.map((c) => c.id));
+        const clash = extra.find((c) => ids.has(c.id));
+        if (clash) throw new Error(`Column "${clash.name}": the id "${clash.id}" already exists in this database.`);
+        const updated = await callWorkspacesAPI({
+          method: 'PATCH',
+          path: `/api/workspaces/databases/${encodeURIComponent(created.id)}/schema`,
+          body: { revision: cur.revision, columns: [...existing, ...extra] },
+        });
+        return asText(updated);
+      } catch (e) {
+        return asText({ ok: false, created: { id: created.id, title: created.title }, message: `The database was created, but adding the columns failed: ${e.message}` });
       }
-      return asText(
-        await callWorkspacesAPI({
-          method: 'POST',
-          path: '/api/workspaces/items',
-          body: { kind: 'database', ...(title ? { title } : {}), ...(parentId ? { parentId } : {}) },
-        }),
-      );
     },
   );
 
@@ -215,21 +326,32 @@ export function registerWorkspacesTools() {
     'workspaces_query_rows',
     {
       title: 'Query Workspaces Rows',
-      description: `${PREFIX}List rows in a database, optionally filtered/sorted by a view id.${MODULE_NOTE}`,
+      description: `${PREFIX}List rows in a database, optionally filtered/sorted by a view id. Returns at most \`limit\` rows (default ${DEFAULT_ROWS}); use \`offset\` to read on.${MODULE_NOTE}`,
       inputSchema: {
         databaseId: z.string().describe('Database id'),
         viewId: z.string().optional().describe('View id'),
+        limit: z.number().int().min(1).max(MAX_ROWS).optional().describe(`Rows to return (default ${DEFAULT_ROWS}, max ${MAX_ROWS})`),
+        offset: z.number().int().min(0).optional().describe('Rows to skip (default 0)'),
       },
       capabilities: read('list'),
     },
-    async ({ databaseId, viewId }) =>
-      asText(
-        await callWorkspacesAPI({
-          method: 'GET',
-          path: `/api/workspaces/databases/${encodeURIComponent(databaseId)}/rows`,
-          query: viewId ? { viewId } : undefined,
-        }),
-      ),
+    async ({ databaseId, viewId, limit = DEFAULT_ROWS, offset = 0 }) => {
+      const res = await callWorkspacesAPI({
+        method: 'GET',
+        path: `/api/workspaces/databases/${encodeURIComponent(databaseId)}/rows`,
+        query: viewId ? { viewId } : undefined,
+      });
+      const all = Array.isArray(res?.rows) ? res.rows : [];
+      const rows = all.slice(offset, offset + limit);
+      const more = Math.max(all.length - offset - rows.length, 0);
+      return asText({
+        rows,
+        total: all.length,
+        ...(more ? { note: `Truncated: ${more} more rows. Call again with offset ${offset + rows.length}.` } : {}),
+        ...(res?.truncated ? { serverTruncated: true, serverNote: 'The database has more rows than the server returns at once (first 5000 only).' } : {}),
+        ...(res?.ignored?.length ? { ignored: res.ignored } : {}),
+      });
+    },
   );
 
   registerTool(
@@ -286,25 +408,30 @@ export function registerWorkspacesTools() {
     'workspaces_share',
     {
       title: 'Share Workspaces Item',
-      description: `${PREFIX}Grant a company member access to a page or database (full/edit/view). Rows follow their database.${MODULE_NOTE}`,
+      description: `${PREFIX}Grant a company member access to a page or database (full/edit/view). Rows follow their database. A sub-page that follows its parent's sharing is not changed unless the user asked to stop it following (stopInheriting: true).${MODULE_NOTE}`,
       inputSchema: {
         id: z.string().describe('Page or database id'),
         userId: z.number().describe('WorxStream user id'),
         role: z.enum(['full', 'edit', 'view']).describe('Access role'),
+        stopInheriting: z.boolean().optional().describe('Only when the user explicitly asked: stop following the parent and copy its current sharing'),
       },
       capabilities: write('update'),
     },
-    async ({ id, userId, role }) => {
-      const cur = await callWorkspacesAPI({
-        method: 'GET',
-        path: `/api/workspaces/items/${encodeURIComponent(id)}/share`,
-      });
+    async ({ id, userId, role, stopInheriting }) => {
+      const sharePath = `/api/workspaces/items/${encodeURIComponent(id)}/share`;
+      let cur = await callWorkspacesAPI({ method: 'GET', path: sharePath });
+      if (cur.access?.inherit) {
+        if (stopInheriting !== true) {
+          return asText({ ok: false, code: 'INHERITING', message: "This item follows its parent's sharing, so it was not changed. Share the parent, or ask the user whether this item should stop following it and retry with stopInheriting: true." });
+        }
+        cur = await callWorkspacesAPI({ method: 'PUT', path: sharePath, body: { inherit: false } });
+      }
       const people = (cur.access?.people || []).filter((p) => p.userId !== userId);
       people.push({ userId, role });
       return asText(
         await callWorkspacesAPI({
           method: 'PUT',
-          path: `/api/workspaces/items/${encodeURIComponent(id)}/share`,
+          path: sharePath,
           body: {
             inherit: false,
             people,
@@ -330,7 +457,7 @@ export function registerWorkspacesTools() {
           await callWorkspacesAPI({ method: 'POST', path: `/api/workspaces/items/${encodeURIComponent(id)}/trash` }),
         );
       } catch (e) {
-        if (e.status === 400) {
+        if (e.code === 'USE_ROWS_API') {
           return asText(
             await callWorkspacesAPI({ method: 'POST', path: `/api/workspaces/rows/${encodeURIComponent(id)}/trash` }),
           );

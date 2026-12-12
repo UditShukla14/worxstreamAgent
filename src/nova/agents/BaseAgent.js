@@ -71,7 +71,7 @@ function isSmsChatConfirmMessage(message) {
 }
 
 /** Tools that must never be fanned out (writes, SMS draft/send ordering, Shopify rate-limit cooldown). */
-function isParallelSafeTool(name) {
+export function isParallelSafeTool(name) {
   const n = String(name || '');
   if (isWriteTool(n)) return false;
   if (n === 'draft_sms' || n === 'send_sms') return false;

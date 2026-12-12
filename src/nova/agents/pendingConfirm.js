@@ -53,6 +53,8 @@ export function isWriteTool(toolName) {
   if (n === 'send_object_email' || n === 'send_email') return true;
   // SMS is a write too; its confirmation is owned by the draft→confirm chat flow (usesAgentChatConfirm).
   if (n === 'send_sms') return true;
+  // Workspaces tools register capabilities by name only here: anything but search/get/list/query is a write.
+  if (n.startsWith('workspaces_') && !/^workspaces_(search|get_|list_|query_)/.test(n)) return true;
   // Scribe schedule mutations (create/pause/resume/delete/run/update)
   if (n.startsWith('scribe_') && !n.includes('list') && !n.includes('get_')) return true;
   return false;
@@ -80,6 +82,8 @@ export const NO_APPROVAL_TOOLS = new Set([
   'create_job', 'update_job',
   'create_pipeline', 'update_pipeline', 'create_pipeline_stage', 'update_pipeline_stage',
   'save_goal',
+  // Workspaces creates and row updates; trash, share and write_page (replace) stay held.
+  'workspaces_create_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row',
   'create_product', 'update_product', 'quick_update_product_service',
 ]);
 
