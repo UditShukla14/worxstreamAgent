@@ -312,6 +312,10 @@ export const config = {
     baseUrl: (process.env.MAIL_AGENT_API_URL || '').trim().replace(/\/+$/, ''),
     timeoutMs: parseInt(process.env.MAIL_AGENT_TIMEOUT_MS || '20000', 10),
   },
+  /** Workspaces app API (notes, wiki pages, custom trackers). Empty disables the tools. */
+  workspaces: {
+    baseUrl: (process.env.WORKSPACES_API_URL || '').trim().replace(/\/+$/, ''),
+  },
   /** Telnyx Messaging — used by MCP SMS tools (draft_sms / send_sms). Server-only. */
   telnyx: {
     apiKey: (process.env.TELNYX_API_KEY || '').trim(),

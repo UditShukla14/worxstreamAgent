@@ -39,6 +39,7 @@ import { registerCallsTools } from './calls.js';
 import { registerShopifyTools } from './shopify.js';
 import { registerShipmentTools } from './shipments.js';
 import { registerMailTools } from './mail.js';
+import { registerWorkspacesTools } from './workspaces.js';
 
 /**
  * Register all tools
@@ -156,6 +157,9 @@ export function registerAllTools() {
 
   registerMailTools();
   console.log('  ✓ Mail (read-only mailbox) tools registered');
+
+  registerWorkspacesTools();
+  console.log('  ✓ Workspaces tools registered');
 
   console.log('✅ All MCP tools registered');
 }

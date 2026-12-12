@@ -126,6 +126,9 @@ const DOMAIN_RULES = [
   ['deposit', 'payments'],
   ['custom_number_range', 'company'],
   ['subscription', 'company'],
+  // Workspaces (notes/wiki/trackers) — before database→company so workspaces_* stay here
+  ['workspaces_', 'workspaces'],
+  ['workspaces', 'workspaces'],
   ['database', 'company'],
   ['company', 'company'],
   // Address (addresses.js), incl. tax exemptions
