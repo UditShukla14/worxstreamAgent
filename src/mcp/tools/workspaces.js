@@ -248,7 +248,7 @@ export function registerWorkspacesTools() {
     'workspaces_write_page',
     {
       title: 'Write Workspaces Page',
-      description: `${PREFIX}Replace or append Markdown on a page. Replace REQUIRES \`revision\` from workspaces_get_page. If the page has images or files, replace is refused: append instead, or set \`force: true\` only after the user has confirmed that those files may be removed.${MODULE_NOTE}`,
+      description: `${PREFIX}Replace or append Markdown on a page. Replace REQUIRES \`revision\` from workspaces_get_page. If the page has images or files, replace is refused: use append instead.${MODULE_NOTE}`,
       inputSchema: {
         id: z.string().describe('Page id'),
         markdown: z.string().describe('Markdown to write'),
