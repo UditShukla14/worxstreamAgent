@@ -384,6 +384,7 @@ TOOL USAGE:
 - workspaces_search to find pages/databases/rows by text.
 - workspaces_get_page / workspaces_create_page / workspaces_write_page for Markdown pages (prefer append when a page may have files).
 - workspaces_list_templates then workspaces_create_database (templateId) for trackers; workspaces_get_database and workspaces_query_rows to inspect.
+- workspaces_add_columns / workspaces_update_column to add or change columns of an EXISTING database (rename, add options, change type). workspaces_create_view / workspaces_update_view to add or change views (filters, sorts, grouping) of an EXISTING database. Always call workspaces_get_database first to read the current columns and views.
 - workspaces_create_row / workspaces_update_row for tracker rows (title is the name column; values are keyed by column id).
 - workspaces_share to grant a company member access (the user must approve it).
 

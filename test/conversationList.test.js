@@ -15,4 +15,13 @@ describe('conversation list rows', () => {
     assert.equal(kindOf('schedule:abc:def'), 'scheduled');
     assert.equal(kindOf('3f2c-uuid'), 'chat');
   });
+  it('marks conversations that started in Workspaces', () => {
+    assert.equal(kindOf('workspaces:3f2c-uuid'), 'workspaces');
+    assert.equal(toListItem({ conversation_id: 'workspaces:x' }).kind, 'workspaces');
+  });
+  it('leaves out the hidden page context line from the preview', () => {
+    const msg = '<page_context app="workspaces" kind="page" id="p1">The user opened Nova.</page_context>\n\nAdd a column';
+    assert.equal(previewOf({ content: msg }), 'Add a column');
+    assert.equal(previewOf({ content: 'Hello' }), 'Hello');
+  });
 });

@@ -4,6 +4,7 @@
  */
 
 import axios from 'axios';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { registerTool } from '../server.js';
 import { config, getWorxstreamApiToken, getWorxstreamContext } from '../../config/index.js';
@@ -435,6 +436,213 @@ export function registerWorkspacesTools() {
           },
         }),
       );
+    },
+  );
+
+  // ── Schema: columns and views of an existing database ──────────────
+  const loadSchema = async (databaseId) => {
+    const cur = await callWorkspacesAPI({ method: 'GET', path: `/api/workspaces/items/${encodeURIComponent(databaseId)}` });
+    if (cur?.kind !== 'database' || !cur.schema) throw new Error('This item is not a database.');
+    return cur;
+  };
+  const saveSchema = async (databaseId, revision, patch) =>
+    asText(await callWorkspacesAPI({
+      method: 'PATCH',
+      path: `/api/workspaces/databases/${encodeURIComponent(databaseId)}/schema`,
+      body: { revision, ...patch },
+    }));
+
+  const optionInput = z.array(z.union([z.string(), z.object({ label: z.string(), color: z.string().optional() })]));
+  const FILTER_OPS = ['is', 'is_not', 'contains', 'is_empty', 'is_not_empty', 'gt', 'lt', 'checked', 'unchecked'];
+  const viewFields = {
+    filters: z.array(z.object({
+      column: z.string().describe('Column name or id'),
+      op: z.enum(FILTER_OPS),
+      value: z.union([z.string(), z.number(), z.boolean()]).optional().describe('For select/status columns give the option label. Dates: YYYY-MM-DD.'),
+    })).optional().describe('Replaces the filters of the view'),
+    sorts: z.array(z.object({ column: z.string(), dir: z.enum(['asc', 'desc']) })).optional().describe('Replaces the sorts of the view'),
+    hiddenColumns: z.array(z.string()).optional().describe('Column names or ids to hide (replaces the list)'),
+    groupBy: z.string().optional().describe('Select or status column to group by (board view)'),
+    dateColumn: z.string().optional().describe('Date column (calendar view)'),
+  };
+
+  /** A column by id or by name (case-insensitive). Throws with the list of known columns. */
+  const findColumn = (columns, ref) => {
+    const r = String(ref ?? '').trim().toLowerCase();
+    const col = columns.find((c) => c.id.toLowerCase() === r) || columns.find((c) => c.name.trim().toLowerCase() === r);
+    if (!col) throw new Error(`No column "${ref}". Columns: ${columns.map((c) => c.name).join(', ')}.`);
+    return col;
+  };
+
+  /** Option label or id to option id. Other values pass through. */
+  const resolveFilterValue = (col, value) => {
+    if (value === undefined) return undefined;
+    if (OPTION_TYPES.includes(col.type)) {
+      const opts = col.options ?? [];
+      const hit = opts.find((o) => o.id === value) || opts.find((o) => o.label.trim().toLowerCase() === String(value).trim().toLowerCase());
+      if (!hit) throw new Error(`Column "${col.name}" has no option "${value}". Options: ${opts.map((o) => o.label).join(', ') || '(none)'}.`);
+      return hit.id;
+    }
+    if (col.type === 'number' && typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value);
+    return value;
+  };
+
+  /** Applies the given view fields on top of `base`. Fields that are not given stay as they are. */
+  const buildView = (spec, columns, base) => {
+    const view = { ...base };
+    if (spec.name !== undefined) view.name = String(spec.name).trim();
+    if (spec.type !== undefined) view.type = spec.type;
+    if (spec.filters) {
+      view.filters = spec.filters.map((f) => {
+        const col = findColumn(columns, f.column);
+        const value = resolveFilterValue(col, f.value);
+        return { columnId: col.id, op: f.op, ...(value !== undefined ? { value } : {}) };
+      });
+    }
+    if (spec.sorts) view.sorts = spec.sorts.map((s) => ({ columnId: findColumn(columns, s.column).id, dir: s.dir }));
+    if (spec.hiddenColumns) view.hiddenColumns = spec.hiddenColumns.map((h) => findColumn(columns, h).id);
+    if (spec.groupBy) view.groupBy = findColumn(columns, spec.groupBy).id;
+    if (spec.dateColumn) view.dateColumn = findColumn(columns, spec.dateColumn).id;
+    return view;
+  };
+
+  registerTool(
+    'workspaces_add_columns',
+    {
+      title: 'Add Columns To Workspaces Database',
+      description: `${PREFIX}Add one or more columns to an EXISTING database (name, type, options for select/multi_select/status). Existing columns and rows are not changed. Use workspaces_create_database for a new database.${MODULE_NOTE}`,
+      inputSchema: {
+        databaseId: z.string().describe('Database id'),
+        columns: z
+          .array(z.object({
+            name: z.string(),
+            type: z.string().optional().describe(`One of ${COLUMN_TYPES.join(', ')} (default text)`),
+            options: optionInput.optional(),
+          }))
+          .describe(`Columns to add (at most ${MAX_COLUMNS})`),
+      },
+      capabilities: write('update'),
+    },
+    async ({ databaseId, columns }) => {
+      const cur = await loadSchema(databaseId);
+      const existing = cur.schema.columns;
+      const extra = normaliseColumns(columns, new Set(existing.map((c) => c.id)));
+      const names = new Set(existing.map((c) => c.name.trim().toLowerCase()));
+      const dup = extra.find((c) => names.has(c.name.trim().toLowerCase()));
+      if (dup) throw new Error(`The database already has a column named "${dup.name}". Use workspaces_update_column to change it.`);
+      return saveSchema(databaseId, cur.revision, { columns: [...existing, ...extra] });
+    },
+  );
+
+  registerTool(
+    'workspaces_update_column',
+    {
+      title: 'Update Workspaces Column',
+      description: `${PREFIX}Change one column of an existing database: rename it, add options to a select/multi_select/status column, rename options, or change its type. Changing the type REMOVES the values of that column from every row, so set confirmTypeChange only after the user said yes to that. You cannot delete columns.${MODULE_NOTE}`,
+      inputSchema: {
+        databaseId: z.string().describe('Database id'),
+        column: z.string().describe('Column name or id'),
+        name: z.string().optional().describe('New column name'),
+        addOptions: optionInput.optional().describe('Options to add (select, multi_select, status columns)'),
+        renameOptions: z.array(z.object({ from: z.string(), to: z.string() })).optional().describe('Options to rename, by current label'),
+        type: z.string().optional().describe(`New type, one of ${COLUMN_TYPES.join(', ')}. Removes the old values.`),
+        confirmTypeChange: z.boolean().optional().describe('Set true only when the user agreed that the values of this column are removed'),
+      },
+      capabilities: write('update'),
+    },
+    async ({ databaseId, column, name, addOptions, renameOptions, type, confirmTypeChange }) => {
+      const cur = await loadSchema(databaseId);
+      const existing = cur.schema.columns;
+      const col = findColumn(existing, column);
+      let next = { ...col };
+      if (type !== undefined && type !== col.type) {
+        if (col.id === 'name') throw new Error('The name column must stay a text column.');
+        if (confirmTypeChange !== true) {
+          return asText({ ok: false, code: 'CONFIRM_TYPE_CHANGE', message: `Changing "${col.name}" from ${col.type} to ${type} removes its values from every row. Ask the user. If the user agrees, call again with confirmTypeChange: true.` });
+        }
+        const [typed] = normaliseColumns([{ id: col.id, name: col.name, type, options: addOptions }], new Set());
+        next = typed;
+      } else if (addOptions?.length) {
+        if (!OPTION_TYPES.includes(col.type)) throw new Error(`Column "${col.name}" is ${col.type}; options only exist on ${OPTION_TYPES.join(', ')} columns.`);
+        const have = new Set((col.options ?? []).map((o) => o.label.trim().toLowerCase()));
+        const fresh = addOptions.filter((o) => !have.has((typeof o === 'string' ? o : o?.label ?? '').trim().toLowerCase()));
+        const used = new Set((col.options ?? []).map((o) => o.id));
+        const [withNew] = normaliseColumns([{ id: col.id, name: col.name, type: col.type, options: fresh }], new Set());
+        // Ids of the new options must not collide with the options that exist.
+        const added = (withNew.options ?? []).map((o) => {
+          let oid = o.id;
+          for (let n = 2; used.has(oid); n++) oid = `${o.id.slice(0, 36)}_${n}`;
+          used.add(oid);
+          return { ...o, id: oid };
+        });
+        next.options = [...(col.options ?? []), ...added];
+      }
+      if (renameOptions?.length) {
+        if (!OPTION_TYPES.includes(next.type)) throw new Error(`Column "${col.name}" has no options.`);
+        next.options = (next.options ?? []).map((o) => {
+          const hit = renameOptions.find((r) => r.from.trim().toLowerCase() === o.label.trim().toLowerCase());
+          if (!hit) return o;
+          const label = hit.to.trim();
+          if (!label || label.length > 100) throw new Error('An option label is 1 to 100 characters.');
+          return { ...o, label };
+        });
+      }
+      if (name !== undefined) {
+        const n = name.trim();
+        if (!n || n.length > 100) throw new Error('A column name is 1 to 100 characters.');
+        next.name = n;
+      }
+      return saveSchema(databaseId, cur.revision, { columns: existing.map((c) => (c.id === col.id ? next : c)) });
+    },
+  );
+
+  registerTool(
+    'workspaces_create_view',
+    {
+      title: 'Create Workspaces View',
+      description: `${PREFIX}Add a view (table, board, calendar or gallery) to an EXISTING database, with optional filters, sorts, hidden columns, groupBy and dateColumn. Example: a table view "Products" filtered by Row Type is Product.${MODULE_NOTE}`,
+      inputSchema: {
+        databaseId: z.string().describe('Database id'),
+        name: z.string().describe('View name'),
+        type: z.enum(['table', 'board', 'calendar', 'gallery']).optional().describe('View type (default table)'),
+        ...viewFields,
+      },
+      capabilities: write('create'),
+    },
+    async ({ databaseId, ...spec }) => {
+      const cur = await loadSchema(databaseId);
+      const { columns, views } = cur.schema;
+      const view = buildView(
+        { type: 'table', ...spec },
+        columns,
+        { id: randomUUID(), name: '', type: 'table', filters: [], sorts: [], hiddenColumns: [] },
+      );
+      return saveSchema(databaseId, cur.revision, { views: [...views, view] });
+    },
+  );
+
+  registerTool(
+    'workspaces_update_view',
+    {
+      title: 'Update Workspaces View',
+      description: `${PREFIX}Change a view of an existing database: rename it, change its type, or replace its filters, sorts, hidden columns, groupBy or dateColumn. Fields that you do not send stay as they are. You cannot delete views.${MODULE_NOTE}`,
+      inputSchema: {
+        databaseId: z.string().describe('Database id'),
+        view: z.string().describe('View name or id'),
+        name: z.string().optional().describe('New view name'),
+        type: z.enum(['table', 'board', 'calendar', 'gallery']).optional(),
+        ...viewFields,
+      },
+      capabilities: write('update'),
+    },
+    async ({ databaseId, view: ref, ...spec }) => {
+      const cur = await loadSchema(databaseId);
+      const { columns, views } = cur.schema;
+      const r = String(ref).trim().toLowerCase();
+      const target = views.find((v) => v.id.toLowerCase() === r) || views.find((v) => v.name.trim().toLowerCase() === r);
+      if (!target) throw new Error(`No view "${ref}". Views: ${views.map((v) => v.name).join(', ')}.`);
+      const next = buildView(spec, columns, target);
+      return saveSchema(databaseId, cur.revision, { views: views.map((v) => (v.id === target.id ? next : v)) });
     },
   );
 

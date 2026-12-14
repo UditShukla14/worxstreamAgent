@@ -5,7 +5,7 @@
 import { WEB_SEARCH_PROMPT } from '../../llm/webSearch.js';
 import { steRulesFor } from './steRules.js';
 import { answerModePrompt, normalizeAnswerMode, normalizeEffort, turnSettingsFor } from './turnOptions.js';
-import { ATTACHMENT_PROMPT, conversationHasAttachments, withAttachmentNote } from './attachments.js';
+import { ATTACHMENT_GONE_PROMPT, ATTACHMENT_PROMPT, conversationHasAttachments, withAttachmentNote } from './attachments.js';
 import {
   arraySchema,
   enumSchema,
@@ -510,7 +510,7 @@ export async function runCoworkerTurn({
   const hasFiles = Boolean(attachments) || conversationHasAttachments(priorMessages);
 
   const contextPrompt = [
-    attachments ? ATTACHMENT_PROMPT : '',
+    attachments ? ATTACHMENT_PROMPT : (hasFiles ? ATTACHMENT_GONE_PROMPT : ''),
     hasFiles || webSearch || config.coworker?.confirmWrites ? BATCH_APPROVAL_PROMPT : '',
     webSearch ? WEB_SEARCH_PROMPT : '',
     answerModePrompt(answerMode, { webSearch }),

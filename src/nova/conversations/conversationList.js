@@ -13,12 +13,20 @@ export function previewOf(firstUserMessage) {
   if (!firstUserMessage) return 'New conversation';
   const content = firstUserMessage.content;
   const text = typeof content === 'string' ? content : JSON.stringify(content ?? '');
-  return text.substring(0, PREVIEW_LENGTH);
+  // A message sent from an app can start with a hidden <page_context> line. The preview shows the user's own words.
+  const own = text.replace(/^<page_context\b[\s\S]*?<\/page_context>\s*/, '').trim();
+  return (own || 'New conversation').substring(0, PREVIEW_LENGTH);
 }
 
-/** Conversations Nova opens for a scheduled run are named `schedule:<schedule>:<run>`. */
+/**
+ * Conversations Nova opens for a scheduled run are named `schedule:<schedule>:<run>`.
+ * Chats that start in the Workspaces app are named `workspaces:<id>`.
+ */
 export function kindOf(conversationId) {
-  return String(conversationId || '').startsWith('schedule:') ? 'scheduled' : 'chat';
+  const id = String(conversationId || '');
+  if (id.startsWith('schedule:')) return 'scheduled';
+  if (id.startsWith('workspaces:')) return 'workspaces';
+  return 'chat';
 }
 
 export function toListItem(row) {
@@ -39,6 +47,8 @@ export async function listConversationsPage(tenant, query = {}) {
     { defaultSize: 30, maxSize: 100 },
   );
   const filter = { company_id: tenant.company_id, user_id: tenant.user_id };
+  // `?kind=workspaces` lists only the chats that started in the Workspaces app.
+  if (query.kind === 'workspaces') filter.conversation_id = { $regex: '^workspaces:' };
   const messages = { $ifNull: ['$messages', []] };
   const [rows, total] = await Promise.all([
     Conversation.aggregate([

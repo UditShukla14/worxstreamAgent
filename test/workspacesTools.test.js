@@ -24,6 +24,10 @@ const EXPECTED = [
   'workspaces_query_rows',
   'workspaces_create_row',
   'workspaces_update_row',
+  'workspaces_add_columns',
+  'workspaces_update_column',
+  'workspaces_create_view',
+  'workspaces_update_view',
   'workspaces_share',
 ];
 
@@ -56,7 +60,7 @@ describe('workspaces tools', () => {
     setWorkspacesHttpClient(null);
   });
 
-  it('registers all eleven tools (no trash tool)', () => {
+  it('registers all fifteen tools (no trash tool)', () => {
     const names = getToolRegistrySnapshot()
       .map((t) => t.name)
       .filter((n) => n.startsWith('workspaces_'))
@@ -131,10 +135,10 @@ describe('workspaces tools', () => {
   });
 
   describe('approval and parallel classification', () => {
-    const WRITES = ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row', 'workspaces_share'];
+    const WRITES = ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row', 'workspaces_add_columns', 'workspaces_update_column', 'workspaces_create_view', 'workspaces_update_view', 'workspaces_share'];
     const READS = ['workspaces_search', 'workspaces_get_page', 'workspaces_list_templates', 'workspaces_get_database', 'workspaces_query_rows'];
 
-    it('every one of the 11 tools is classified, and only workspaces_share is held', async () => {
+    it('every one of the 15 tools is classified, and only workspaces_share is held', async () => {
       const { isWriteTool, NO_APPROVAL_TOOLS } = await import('../src/nova/agents/pendingConfirm.js');
       assert.equal(WRITES.length + READS.length, EXPECTED.length);
       for (const n of WRITES) assert.equal(isWriteTool(n), true, n);
@@ -275,6 +279,77 @@ describe('workspaces tools', () => {
         assert.equal(r.success, false);
         assert.equal(calls.length, 0);
       }
+    });
+  });
+
+  describe('columns and views of an existing database', () => {
+    const DB = () => ({
+      id: 'd1', kind: 'database', revision: 5,
+      schema: {
+        columns: [
+          { id: 'name', name: 'Name', type: 'text' },
+          { id: 'row_type', name: 'Row Type', type: 'select', options: [{ id: 'product', label: 'Product', color: 'blue' }] },
+        ],
+        views: [{ id: 'v1', name: 'All', type: 'table', filters: [], sorts: [], hiddenColumns: [] }],
+      },
+    });
+    beforeEach(() => { respond = async (o) => (o.method === 'GET' ? { data: DB() } : { data: { id: 'd1', revision: 6 } }); });
+    const patch = () => calls.find((c) => c.method === 'PATCH');
+
+    it('add_columns keeps the existing columns and sends the revision', async () => {
+      await run('workspaces_add_columns', { databaseId: 'd1', columns: [{ name: 'Price', type: 'number' }] });
+      assert.equal(patch().url, 'http://workspaces.test/api/workspaces/databases/d1/schema');
+      assert.equal(patch().data.revision, 5);
+      assert.deepEqual(patch().data.columns.map((c) => c.id), ['name', 'row_type', 'price']);
+      assert.equal(patch().data.views, undefined);
+    });
+
+    it('add_columns refuses a name that exists', async () => {
+      const r = await run('workspaces_add_columns', { databaseId: 'd1', columns: [{ name: 'row type' }] });
+      assert.equal(r.success, false);
+      assert.equal(patch(), undefined);
+    });
+
+    it('update_column renames and adds options, keeping option ids', async () => {
+      await run('workspaces_update_column', { databaseId: 'd1', column: 'Row Type', name: 'Kind', addOptions: ['Option Config', 'Product'] });
+      const col = patch().data.columns[1];
+      assert.equal(col.name, 'Kind');
+      assert.deepEqual(col.options.map((o) => o.id), ['product', 'option_config']);
+    });
+
+    it('update_column holds a type change until confirmed', async () => {
+      const r = await run('workspaces_update_column', { databaseId: 'd1', column: 'row_type', type: 'text' });
+      assert.equal(r.code, 'CONFIRM_TYPE_CHANGE');
+      assert.equal(patch(), undefined);
+      await run('workspaces_update_column', { databaseId: 'd1', column: 'row_type', type: 'text', confirmTypeChange: true });
+      assert.equal(patch().data.columns[1].type, 'text');
+    });
+
+    it('create_view turns an option label into its id and appends the view', async () => {
+      await run('workspaces_create_view', { databaseId: 'd1', name: 'Products', filters: [{ column: 'Row Type', op: 'is', value: 'product' }] });
+      const { views, columns } = patch().data;
+      assert.equal(columns, undefined);
+      assert.equal(views.length, 2);
+      assert.equal(views[1].name, 'Products');
+      assert.equal(views[1].type, 'table');
+      assert.deepEqual(views[1].filters, [{ columnId: 'row_type', op: 'is', value: 'product' }]);
+    });
+
+    it('create_view rejects an unknown option or column', async () => {
+      for (const filters of [[{ column: 'Row Type', op: 'is', value: 'Nope' }], [{ column: 'Nope', op: 'is_empty' }]]) {
+        calls = [];
+        const r = await run('workspaces_create_view', { databaseId: 'd1', name: 'X', filters });
+        assert.equal(r.success, false);
+        assert.equal(patch(), undefined);
+      }
+    });
+
+    it('update_view changes only the fields that are sent', async () => {
+      await run('workspaces_update_view', { databaseId: 'd1', view: 'all', name: 'Everything', sorts: [{ column: 'Name', dir: 'desc' }] });
+      const v = patch().data.views[0];
+      assert.equal(v.id, 'v1');
+      assert.equal(v.name, 'Everything');
+      assert.deepEqual(v.sorts, [{ columnId: 'name', dir: 'desc' }]);
     });
   });
 
