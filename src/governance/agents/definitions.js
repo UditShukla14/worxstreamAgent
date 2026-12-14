@@ -6,6 +6,7 @@
  * pipeline GovernanceAgent. Nova/chat router never sees these keys.
  */
 
+import { STE_FIELD_RULE } from '../../nova/agents/steRules.js';
 import { arraySchema, enumSchema, nullableSchema, objectSchema, stringSchema } from '../../llm/structuredOutput.js';
 
 export const AEGIS_AGENT_KEY = 'aegis';
@@ -51,6 +52,8 @@ Rules:
 - The LIVE GOVERNANCE CATALOG in the user message is the only legal set of checks. It was loaded from Control Tower at the start of this run (active policies + active rules that apply to this event).
 - Evaluate EVERY catalog item that applies to this event_type. One findings[] row per evaluated catalog item. The "check" field MUST match that catalog name exactly.
 - Skip a catalog item only when it clearly does not apply (omit that finding).
+- Keep "check" and "policyViolated" exactly as in the catalog.
+- ${STE_FIELD_RULE}
 - Do NOT invent policies, rules, extra checks, or default thresholds. Do not reuse catalogs from memory, prior runs, seed examples, or training.
 - Draft policies and inactive rules are omitted from the live catalog — do not apply them even if you recall their names.
 - If the live catalog is empty or missing, return {"verdict":"pass","findings":[]}. Do not substitute "standard" checks.

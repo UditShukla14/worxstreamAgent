@@ -4,7 +4,6 @@
  */
 
 import { getModelLimits } from '../../llm/modelLimits.js';
-import { STE_RULES } from './steRules.js';
 
 export const EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high']);
 export const ANSWER_MODES = Object.freeze(['chat', 'research', 'report']);
@@ -45,6 +44,8 @@ export function turnSettingsFor(effort) {
   return { skipPlan: false, maxContinueSlices: undefined };
 }
 
+const LANGUAGE_RULE = 'Follow the Language rule in the system prompt.';
+
 const SMALL_TALK_RULE = 'If the message is only a greeting, thanks or a short follow-up question, answer it normally. Do not use this structure.';
 
 /** Per-turn instructions for an answer mode ('' for chat). The web UI lays the answer out by these headings. */
@@ -63,7 +64,7 @@ export function answerModePrompt(mode, { webSearch = false } = {}) {
       '- "## Open questions": what you could not confirm. Omit it if there is nothing.',
       'Do not write a list of web sources. The app adds it under your answer.',
       SMALL_TALK_RULE,
-      STE_RULES,
+      LANGUAGE_RULE,
     ].join('\n');
   }
   if (mode === 'report') {
@@ -79,7 +80,7 @@ export function answerModePrompt(mode, { webSearch = false } = {}) {
       '- "## Recommendations": specific next actions.',
       'Every number comes from a tool result. Do not end with an offer of more help.',
       SMALL_TALK_RULE,
-      STE_RULES,
+      LANGUAGE_RULE,
     ].join('\n');
   }
   return '';

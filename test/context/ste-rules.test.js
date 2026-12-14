@@ -16,6 +16,7 @@ const soulPath = join(__dirname, '../../SOUL.md');
 await import('../../src/mcp/tools/index.js');
 const defs = await import('../../src/nova/agents/agentDefinitions.js');
 const { AGENT_DEFINITIONS, AGENT_STATUS_LABELS } = defs;
+const { GOVERNANCE_AGENT_DEFINITIONS } = await import('../../src/governance/agents/definitions.js');
 const { BaseAgent } = await import('../../src/nova/agents/BaseAgent.js');
 const { STE_RULES, STE_FIELD_RULE, steRulesFor } = await import('../../src/nova/agents/steRules.js');
 const { FORMATTER_PROMPT } = await import('../../src/nova/agents/OutputFormatter.js');
@@ -72,12 +73,19 @@ describe('STE_RULES', () => {
 });
 
 describe('prompts carry STE_RULES exactly once', () => {
-  for (const key of ['nova', 'estimate', 'invoice']) {
+  for (const key of Object.keys(AGENT_DEFINITIONS)) {
     it(`system prompt of ${key}`, () => {
       const agent = new BaseAgent(key, AGENT_DEFINITIONS[key]);
       assert.equal(countOf(agent.systemPrompt, STE_RULES), 1);
     });
   }
+
+  it('Aegis prompt has the field rule once and keeps the JSON contract', () => {
+    const prompt = GOVERNANCE_AGENT_DEFINITIONS.aegis.systemPrompt;
+    assert.equal(countOf(prompt, STE_FIELD_RULE), 1);
+    assert.ok(prompt.includes('Keep "check" and "policyViolated" exactly as in the catalog.'));
+    assert.ok(prompt.includes('"verdict": "pass" | "flag" | "error"'));
+  });
 
   it('formatter prompt', () => {
     assert.equal(countOf(FORMATTER_PROMPT, STE_RULES), 1);
@@ -88,8 +96,10 @@ describe('prompts carry STE_RULES exactly once', () => {
   it('answer modes keep the headings and carry the rule', () => {
     const research = answerModePrompt('research');
     const report = answerModePrompt('report');
-    assert.equal(countOf(research, STE_RULES), 1);
-    assert.equal(countOf(report, STE_RULES), 1);
+    assert.equal(countOf(research, STE_RULES), 0);
+    assert.equal(countOf(report, STE_RULES), 0);
+    assert.ok(research.includes('Follow the Language rule in the system prompt.'));
+    assert.ok(report.includes('Follow the Language rule in the system prompt.'));
     for (const h of ['## Key findings', '## Company data used', '## Open questions']) assert.ok(research.includes(h), h);
     for (const h of ['# <report title>', '## Summary', '## Key figures', '## Recommendations']) assert.ok(report.includes(h), h);
     assert.equal(answerModePrompt('chat'), '');
