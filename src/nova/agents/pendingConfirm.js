@@ -105,8 +105,9 @@ export const NO_APPROVAL_TOOLS = new Set([
   'create_job', 'update_job',
   'create_pipeline', 'update_pipeline', 'create_pipeline_stage', 'update_pipeline_stage',
   'save_goal',
-  // Workspaces creates and row updates; trash, share and write_page (replace) stay held.
-  'workspaces_create_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row',
+  // Workspaces content edits run at once (product decision). workspaces_share stays held: it changes who can see data.
+  // Nova has no Workspaces delete tool.
+  'workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row',
   'create_product', 'update_product', 'quick_update_product_service',
 ]);
 

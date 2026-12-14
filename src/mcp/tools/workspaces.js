@@ -235,7 +235,7 @@ export function registerWorkspacesTools() {
           });
           return asText({ ...created, revision: written.revision ?? created.revision });
         } catch (e) {
-          // Do not leave an empty page behind: it is moved to the trash (restorable).
+          // Internal cleanup, not a tool for the model: a page that Nova just made and could not fill is moved to the trash (restorable).
           await callWorkspacesAPI({ method: 'POST', path: `/api/workspaces/items/${encodeURIComponent(created.id)}/trash` }).catch(() => undefined);
           throw new Error(`The page was created but its content could not be written, so it was moved to the trash. ${e.message}`);
         }
@@ -254,11 +254,10 @@ export function registerWorkspacesTools() {
         markdown: z.string().describe('Markdown to write'),
         mode: z.enum(['replace', 'append']).describe('replace needs the revision you read; append adds blocks'),
         revision: z.number().int().min(0).optional().describe('Revision returned by workspaces_get_page (required for replace)'),
-        force: z.boolean().optional().describe('Allow replace to remove images/files. Only with explicit user confirmation.'),
       },
       capabilities: write('update'),
     },
-    async ({ id, markdown, mode, revision, force }) => {
+    async ({ id, markdown, mode, revision }) => {
       if (mode === 'replace' && revision === undefined) {
         return asText({ ok: false, code: 'REVISION_REQUIRED', message: 'Replace needs the page revision. Call workspaces_get_page first and pass its revision.' });
       }
@@ -267,12 +266,12 @@ export function registerWorkspacesTools() {
           await callWorkspacesAPI({
             method: 'PUT',
             path: `/api/workspaces/items/${encodeURIComponent(id)}/markdown`,
-            body: { markdown, mode, ...(mode === 'replace' ? { revision } : {}), ...(force === true ? { force: true } : {}) },
+            body: { markdown, mode, ...(mode === 'replace' ? { revision } : {}) },
           }),
         );
       } catch (e) {
         if (e.code === 'WOULD_DROP_FILES') {
-          return asText({ ok: false, code: e.code, message: 'The page has files or images that replace would remove. Append instead, or ask the user to confirm and then retry with force: true.' });
+          return asText({ ok: false, code: e.code, message: 'The page has files or images that replace would remove. Append instead.' });
         }
         if (e.code === 'REVISION_CONFLICT') {
           return asText({ ok: false, code: 'REVISION_CONFLICT', message: 'The page changed since you read it. Re-read it with workspaces_get_page and retry.' });
@@ -475,30 +474,6 @@ export function registerWorkspacesTools() {
           },
         }),
       );
-    },
-  );
-
-  registerTool(
-    'workspaces_trash',
-    {
-      title: 'Trash Workspaces Item',
-      description: `${PREFIX}Move a page, database or row to trash (restorable). Does not permanently delete.${MODULE_NOTE}`,
-      inputSchema: { id: z.string().describe('Item id') },
-      capabilities: write('update'),
-    },
-    async ({ id }) => {
-      try {
-        return asText(
-          await callWorkspacesAPI({ method: 'POST', path: `/api/workspaces/items/${encodeURIComponent(id)}/trash` }),
-        );
-      } catch (e) {
-        if (e.code === 'USE_ROWS_API') {
-          return asText(
-            await callWorkspacesAPI({ method: 'POST', path: `/api/workspaces/rows/${encodeURIComponent(id)}/trash` }),
-          );
-        }
-        throw e;
-      }
     },
   );
 }

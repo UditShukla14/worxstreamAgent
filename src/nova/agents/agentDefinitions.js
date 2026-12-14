@@ -5,7 +5,7 @@
  * MCP tool registry (src/mcp/tools/*). No MCP code is changed.
  */
 
-import { WORKSPACES_FIND_RULE } from './workspacesRules.js';
+import { WORKSPACES_FIND_RULE, WORKSPACES_SAFETY_RULE } from './workspacesRules.js';
 
 export const AGENT_DEFINITIONS = {
 
@@ -25,7 +25,9 @@ When the user wants to change a report you already showed in this conversation, 
 
 Texting someone is two steps. Draft the message, show To, From and Body, and wait for the user to confirm in their next message; send only then, using the draft you showed. Sending in the same turn as the draft is never what the user asked for, because they have not seen it yet.
 
-${WORKSPACES_FIND_RULE}`,
+${WORKSPACES_FIND_RULE}
+
+${WORKSPACES_SAFETY_RULE}`,
   },
 
   // ── Estimates ──────────────────────────────────────────────────────
@@ -383,9 +385,11 @@ TOOL USAGE:
 - workspaces_get_page / workspaces_create_page / workspaces_write_page for Markdown pages (prefer append when a page may have files).
 - workspaces_list_templates then workspaces_create_database (templateId) for trackers; workspaces_get_database and workspaces_query_rows to inspect.
 - workspaces_create_row / workspaces_update_row for tracker rows (title is the name column; values are keyed by column id).
-- workspaces_share to grant a company member access; workspaces_trash to move items to trash (restorable — there is no permanent delete tool).
+- workspaces_share to grant a company member access (the user must approve it).
 
-${WORKSPACES_FIND_RULE}`,
+${WORKSPACES_FIND_RULE}
+
+${WORKSPACES_SAFETY_RULE}`,
   },
 
   // ── Inventory ──────────────────────────────────────────────────────

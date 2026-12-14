@@ -25,7 +25,6 @@ const EXPECTED = [
   'workspaces_create_row',
   'workspaces_update_row',
   'workspaces_share',
-  'workspaces_trash',
 ];
 
 let calls = [];
@@ -57,7 +56,7 @@ describe('workspaces tools', () => {
     setWorkspacesHttpClient(null);
   });
 
-  it('registers all twelve tools', () => {
+  it('registers all eleven tools (no trash tool)', () => {
     const names = getToolRegistrySnapshot()
       .map((t) => t.name)
       .filter((n) => n.startsWith('workspaces_'))
@@ -110,13 +109,12 @@ describe('workspaces tools', () => {
     assert.deepEqual(calls[0].data, { title: 'Alpha', values: { status: 'open' } });
   });
 
-  it('workspaces_trash calls the trash endpoint, not DELETE', async () => {
-    respond = async () => ({ data: { trashed: true } });
-    await run('workspaces_trash', { id: 'item-3' });
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].method, 'POST');
-    assert.equal(calls[0].url, 'http://workspaces.test/api/workspaces/items/item-3/trash');
-    assert.notEqual(calls[0].method, 'DELETE');
+  it('Nova has no trash or delete tool: it is not registered and the call fails without a request', async () => {
+    const names = getToolRegistrySnapshot().map((t) => t.name).filter((n) => n.startsWith('workspaces_'));
+    assert.ok(!names.some((n) => /trash|delete|remove/.test(n)), names.join(','));
+    const r = await run('workspaces_trash', { id: 'item-3' });
+    assert.equal(r.success, false);
+    assert.equal(calls.length, 0);
   });
 
   it('read tools declare safety read', () => {
@@ -133,16 +131,16 @@ describe('workspaces tools', () => {
   });
 
   describe('approval and parallel classification', () => {
-    const WRITES = ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row', 'workspaces_share', 'workspaces_trash'];
+    const WRITES = ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row', 'workspaces_share'];
     const READS = ['workspaces_search', 'workspaces_get_page', 'workspaces_list_templates', 'workspaces_get_database', 'workspaces_query_rows'];
 
-    it('every one of the 12 tools is classified, and writes are held except plain creates and row updates', async () => {
+    it('every one of the 11 tools is classified, and only workspaces_share is held', async () => {
       const { isWriteTool, NO_APPROVAL_TOOLS } = await import('../src/nova/agents/pendingConfirm.js');
       assert.equal(WRITES.length + READS.length, EXPECTED.length);
       for (const n of WRITES) assert.equal(isWriteTool(n), true, n);
       for (const n of READS) assert.equal(isWriteTool(n), false, n);
       const held = WRITES.filter((n) => !NO_APPROVAL_TOOLS.has(n)).sort();
-      assert.deepEqual(held, ['workspaces_share', 'workspaces_trash', 'workspaces_write_page']);
+      assert.deepEqual(held, ['workspaces_share']);
     });
 
     it('writes are never run in parallel, reads are', async () => {
@@ -165,9 +163,9 @@ describe('workspaces tools', () => {
       assert.deepEqual(calls[0].data, { markdown: 'x', mode: 'replace', revision: 4 });
     });
 
-    it('force goes through only when the model sets it', async () => {
+    it('force is not an option: a force argument is not sent', async () => {
       await run('workspaces_write_page', { id: 'p', markdown: 'x', mode: 'replace', revision: 4, force: true });
-      assert.deepEqual(calls[0].data, { markdown: 'x', mode: 'replace', revision: 4, force: true });
+      assert.ok(!('force' in (calls[0]?.data ?? {})));
     });
 
     it('append sends no revision or force', async () => {
@@ -314,21 +312,6 @@ describe('workspaces tools', () => {
       assert.deepEqual(calls[1].data, { revision: 6, title: 'New' });
     });
 
-    it('trash falls back to the rows endpoint only on USE_ROWS_API', async () => {
-      const fail = (code) => async (o) => {
-        if (o.url.includes('/items/')) { const e = new Error('x'); e.response = { status: 400, data: { error: { code, message: 'm' } } }; throw e; }
-        return { data: { ok: true } };
-      };
-      respond = fail('USE_ROWS_API');
-      await run('workspaces_trash', { id: 'r1' });
-      assert.ok(calls.some((c) => c.url.endsWith('/rows/r1/trash')));
-      calls = [];
-      respond = fail('BAD_REQUEST');
-      const r = await run('workspaces_trash', { id: 'r1' });
-      assert.equal(r.success, false);
-      assert.ok(!calls.some((c) => c.url.includes('/rows/')));
-    });
-
     it('server errors carry status and code; network errors hide the host', async () => {
       respond = async () => { const e = new Error('x'); e.response = { status: 403, data: { error: { code: 'FORBIDDEN', message: 'No.' } } }; throw e; };
       let r = await run('workspaces_get_database', { id: 'd' });
@@ -351,18 +334,25 @@ describe('workspaces tools', () => {
   });
 
   describe('untrusted Workspaces reads', () => {
-    it('after a Workspaces read, trash/share/write_page are held; creates and row updates stay exempt', async () => {
+    it('after a Workspaces read, only share is held; content edits run at once', async () => {
       const { writeNeedsApproval } = await import('../src/nova/agents/pendingConfirm.js');
-      const held = ['workspaces_trash', 'workspaces_share', 'workspaces_write_page'];
+      const held = ['workspaces_share'];
       for (const n of held) {
         assert.equal(writeNeedsApproval({ toolName: n, blockId: 'b', context: {}, untrustedRead: true }), true, n);
         assert.equal(writeNeedsApproval({ toolName: n, blockId: 'b', context: {} }), false, `${n} without a read`);
       }
-      for (const n of ['workspaces_create_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row']) {
+      for (const n of ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row']) {
         assert.equal(writeNeedsApproval({ toolName: n, blockId: 'b', context: {}, untrustedRead: true }), false, n);
       }
       // already approved in this conversation: not held again
-      assert.equal(writeNeedsApproval({ toolName: 'workspaces_trash', blockId: 'b', context: { _approvedConfirmations: ['b'] }, untrustedRead: true }), false);
+      assert.equal(writeNeedsApproval({ toolName: 'workspaces_share', blockId: 'b', context: { _approvedConfirmations: ['b'] }, untrustedRead: true }), false);
+      // also with the env write gate, files and web search: content edits are never held
+      for (const ctx of [{ _conversationHasFiles: true }]) {
+        assert.equal(writeNeedsApproval({ toolName: 'workspaces_write_page', blockId: 'b', context: ctx, searched: true, untrustedRead: true }), false);
+        assert.equal(writeNeedsApproval({ toolName: 'workspaces_share', blockId: 'b', context: ctx }), true);
+      }
+      // other apps keep their gate
+      assert.equal(writeNeedsApproval({ toolName: 'delete_invoice', blockId: 'b', context: {}, untrustedRead: true }), true);
     });
 
     it('only workspaces reads count as untrusted reads; other tools behave as before', async () => {
