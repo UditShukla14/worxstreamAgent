@@ -133,6 +133,22 @@ export async function callWorkspacesAPI({ method, path, query, body, withHeaders
   }
 }
 
+/** "Fundraising Campaigns" gives "Fundraising Campaign". Returns null when the text has no plural-looking end. */
+export function singularForm(query) {
+  const q = String(query || '').trim();
+  const singular = q.replace(/([A-Za-z]{3,})s$/, '$1');
+  return singular !== q && !/ss$/i.test(q) ? singular : null;
+}
+
+/** Merge two search replies ({ results: [...] }) by item id. The first reply keeps its order. */
+export function mergeSearchResults(first, second) {
+  const a = Array.isArray(first?.results) ? first.results : null;
+  const b = Array.isArray(second?.results) ? second.results : [];
+  if (!a) return first;
+  const seen = new Set(a.map((r) => r?.id));
+  return { ...first, results: [...a, ...b.filter((r) => !seen.has(r?.id))] };
+}
+
 export function registerWorkspacesTools() {
   registerTool(
     'workspaces_search',
@@ -143,13 +159,22 @@ export function registerWorkspacesTools() {
       capabilities: read('list'),
     },
     async ({ query }) => {
-      const { data, headers } = await callWorkspacesAPI({
+      const searchOnce = (q) => callWorkspacesAPI({
         method: 'GET',
         path: '/api/workspaces/search',
-        query: { q: query },
+        query: { q },
         withHeaders: true,
       });
-      const partial = Boolean(headers['x-search-partial'] ?? headers['X-Search-Partial']);
+      let { data, headers } = await searchOnce(query);
+      let partial = Boolean(headers['x-search-partial'] ?? headers['X-Search-Partial']);
+      // The server matches the whole text as a substring, so "Campaigns" does not find "Campaign".
+      // A name that ends in "s" is also searched in the singular form, and the results are merged by id.
+      const singular = singularForm(query);
+      if (singular) {
+        const more = await searchOnce(singular);
+        partial = partial || Boolean(more.headers['x-search-partial'] ?? more.headers['X-Search-Partial']);
+        data = mergeSearchResults(data, more.data);
+      }
       return asText({
         results: data,
         partial,

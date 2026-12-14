@@ -224,6 +224,26 @@ describe('workspaces tools', () => {
     });
   });
 
+  describe('workspaces_search plural match', () => {
+    it('also searches the singular form and merges by id', async () => {
+      respond = async (opts) => ({
+        data: { results: opts.params.q === 'Fundraising Campaign'
+          ? [{ id: 'db', title: 'Fundraising Campaign' }, { id: 'pg', title: 'Fundraising Campaigns' }]
+          : [{ id: 'pg', title: 'Fundraising Campaigns' }] },
+        headers: {},
+      });
+      const r = await run('workspaces_search', { query: 'Fundraising Campaigns' });
+      assert.deepEqual(calls.map((c) => c.params.q), ['Fundraising Campaigns', 'Fundraising Campaign']);
+      assert.deepEqual(r.results.results.map((x) => x.id), ['pg', 'db']);
+    });
+
+    it('makes one call when the text has no plural end', async () => {
+      respond = async () => ({ data: { results: [] }, headers: {} });
+      await run('workspaces_search', { query: 'Fundraising Campaign' });
+      assert.equal(calls.length, 1);
+    });
+  });
+
   describe('workspaces_create_database', () => {
     it('sample rows default off and can be turned on', async () => {
       respond = async () => ({ data: { id: 'd1' } });

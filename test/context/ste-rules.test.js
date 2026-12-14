@@ -17,6 +17,7 @@ await import('../../src/mcp/tools/index.js');
 const defs = await import('../../src/nova/agents/agentDefinitions.js');
 const { AGENT_DEFINITIONS, AGENT_STATUS_LABELS } = defs;
 const { GOVERNANCE_AGENT_DEFINITIONS } = await import('../../src/governance/agents/definitions.js');
+const { WORKSPACES_FIND_RULE } = await import('../../src/nova/agents/workspacesRules.js');
 const { BaseAgent } = await import('../../src/nova/agents/BaseAgent.js');
 const { STE_RULES, STE_FIELD_RULE, steRulesFor } = await import('../../src/nova/agents/steRules.js');
 const { FORMATTER_PROMPT } = await import('../../src/nova/agents/OutputFormatter.js');
@@ -103,6 +104,22 @@ describe('prompts carry STE_RULES exactly once', () => {
     for (const h of ['## Key findings', '## Company data used', '## Open questions']) assert.ok(research.includes(h), h);
     for (const h of ['# <report title>', '## Summary', '## Key figures', '## Recommendations']) assert.ok(report.includes(h), h);
     assert.equal(answerModePrompt('chat'), '');
+  });
+});
+
+describe('Workspaces find rule', () => {
+  for (const key of ['nova', 'workspaces']) {
+    it(`prompt of ${key} has the rule once`, () => {
+      const agent = new BaseAgent(key, AGENT_DEFINITIONS[key]);
+      assert.equal(countOf(agent.systemPrompt, WORKSPACES_FIND_RULE), 1);
+    });
+  }
+
+  it('rule follows STE and keeps the key points', () => {
+    assertSte(WORKSPACES_FIND_RULE, 'WORKSPACES_FIND_RULE');
+    for (const part of ['workspaces_search', 'singular and the plural', 'swap', 'page_context', 'Never ask the user for an ID', 'workspaces_query_rows']) {
+      assert.ok(WORKSPACES_FIND_RULE.includes(part), part);
+    }
   });
 });
 
