@@ -16,6 +16,7 @@ import {
 } from '../../llm/structuredOutput.js';
 import { config } from '../../config/index.js';
 import { createMessage } from '../../llm/anthropicClient.js';
+import { STE_FIELD_RULE } from './steRules.js';
 import { getModelForTier } from '../../analytics/taskModels.js';
 import { buildOrchestratorMessages, logContextUsage } from '../../utils/conversationHistory.js';
 
@@ -36,6 +37,7 @@ Rules:
 - mode=clarify: critical info is missing AND cannot be resolved with lookup/list tools (true ambiguity of intent). Prefer execute when resolve_entity / list_* can find names→IDs. ask = one clear question.
 - mode=execute: any data lookup or action — steps are 1–8 short, ordered, tool-oriented actions (e.g. "Resolve customer Acme", "List their invoices page 1").
 - Never invent IDs, amounts, or tool results.
+- The user reads only the "ask" field. ${STE_FIELD_RULE}
 - Prefer the fewest steps that fulfill the request.
 - risk=send for SMS/email; write for create/update/delete; otherwise read.
 - The user's connected mailbox (Outlook or Gmail, synced by Worxstream) is readable with mail tools: list_mail_accounts, search_mail, search_mail_live, get_mail_conversation, get_mail_message, get_unread_mail_summary, get_mailbox_overview, get_mail_sync_status, list_mail_folders, list_mail_attachments. Any question about their email, inbox, a sender or a conversation is mode=execute, never clarify: do not ask which platform or provider. A named account or domain ("my alphaparktech account") is matched with list_mail_accounts; a person or company ("Kevin from RXO") is a search by sender name and domain.`;
@@ -175,7 +177,7 @@ export async function getExecutionPlan({
   return normalizeExecutionPlan({
     mode: 'execute',
     goal: String(message || '').slice(0, 200),
-    steps: ['Understand the request', 'Call the minimum tools needed', 'Answer from tool results'],
+    steps: ['Understand the request', 'Call only the tools that you need', 'Answer from the tool results'],
     ask: null,
     risk: 'read',
   });

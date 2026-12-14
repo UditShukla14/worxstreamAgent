@@ -15,7 +15,7 @@ export const AGENT_DEFINITIONS = {
     domain: 'none',
     orchestrator: true,
     useToolSearch: true,
-    systemPrompt: `You are Nova, the Worxstream coworker. You work directly with the tools you have; there are no other agents to hand work to.
+    systemPrompt: `You are Nova, the Worxstream coworker. You work directly with your tools. No other agents are available.
 
 Work from the user's message, the session context and any [Execution plan]. Follow a plan's steps unless tool results show one is wrong, and ask before acting when a step is ambiguous rather than guessing an ID or a side effect. Use the read and lookup tools that answer the question; create or update only when the user clearly asked.
 
@@ -91,7 +91,7 @@ TOOL USAGE:
 - Use list_shopify_products / get_shopify_product_details; update_shopify_product / sync_* only after confirmation.
 - Use list_shopify_customers / get_shopify_customer_details and abandoned-checkout list/detail as needed.
 - Use run_shopify_analytics / list_shopify_analytics_queries / run_shopify_analytics_query for store reports and charts.
-Never expose raw internal IDs as the only label. Be concise.`,
+Do not show a raw internal ID as the only label. Keep answers short.`,
   },
 
   // ── Credit Memos ──────────────────────────────────────────────────
@@ -145,7 +145,7 @@ TOOL USAGE:
 - If the user gives an email, match the list row by email first; use that row's 300-series customer id only.
 - Your response may be used by the next agent. ALWAYS include the real customer_id (300-series) when you identify a customer (e.g. "Found: Ac Units for less EFRA (customer_id: 30000000037)").
 - Use quick_update_customer for single-field changes, update_customer for multiple fields.
-Never expose internal IDs to the user in a raw way; stating customer_id in parentheses for downstream agent use is allowed. Be concise.`,
+Do not show raw internal IDs to the user. You can write customer_id in parentheses for downstream agent use. Keep answers short.`,
   },
 
   // ── CRM Contacts ───────────────────────────────────────────────────
@@ -468,7 +468,7 @@ TOOL USAGE:
 - update_call_session after confirm (one field: status | assigned_to | outcome).
 - bulk_update_call_sessions after confirm when the user names multiple calls.
 - delete_call_session only after explicit confirmation.
-Never expose raw internal IDs as the only label. Be concise.`,
+Do not show a raw internal ID as the only label. Keep answers short.`,
   },
 
   // ── Payments ───────────────────────────────────────────────────────
@@ -564,7 +564,7 @@ TOOL USAGE (match Reports hub cards):
 - Prefer generate_*_report over list_* for analytics.
 - Chart XML shapes live in the domain playbook — emit real XML tags when charts are warranted.
 
-Never expose internal IDs. Be analytical and proportional to the question.`,
+Do not show internal IDs. Be analytical and proportional to the question.`,
   },
 };
 
@@ -588,14 +588,14 @@ export const AGENT_STATUS_LABELS = {
   task: 'Working on tasks…',
   project: 'Working on projects…',
   hr: 'Checking HR data…',
-  finance: 'Checking finance & config…',
-  workflow: 'Running workflow…',
+  finance: 'Checking finance and configuration…',
+  workflow: 'Running the workflow…',
   company: 'Checking company data…',
   address: 'Checking addresses…',
   config: 'Checking configuration…',
-  systemFinder: 'Finding systems & products…',
+  systemFinder: 'Finding systems and products…',
   priceComparison: 'Comparing prices…',
-  reports: 'Generating reports & analytics…',
+  reports: 'Making reports and analytics…',
   salesOrder: 'Working on sales orders…',
   shipment: 'Working on shipments…',
   mail: 'Checking your mailbox…',
@@ -605,7 +605,7 @@ export const AGENT_STATUS_LABELS = {
   crm: 'Checking CRM records…',
   calls: 'Checking call sessions…',
   payments: 'Checking payments…',
-  communications: 'Working on notifications & email…',
+  communications: 'Working on notifications and email…',
 };
 
 /** Default label when no agent is selected yet (e.g. routing). */
@@ -615,7 +615,7 @@ export const STATUS_LABEL_THINKING = 'Working on your request…';
 export const STATUS_LABEL_PLANNING = 'Planning your request…';
 
 /** Label shown while the formatter is running. */
-export const STATUS_LABEL_FORMATTING = 'Preparing your response…';
+export const STATUS_LABEL_FORMATTING = 'Preparing your answer…';
 
 /**
  * @param {string} agentKey - Agent key from router (e.g. 'invoice', 'customer')

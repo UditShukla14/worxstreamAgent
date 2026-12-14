@@ -16,6 +16,7 @@ import {
   createDeltaCoalesceBuffer,
   resolveFormatterMaxTokens,
 } from './streamSectionBuffer.js';
+import { STE_RULES } from './steRules.js';
 
 /** Remove a markdown code fence wrapper if the model disobeys the no-fence rule. */
 function stripCodeFence(text) {
@@ -24,12 +25,13 @@ function stripCodeFence(text) {
   return m ? m[1].trim() : t;
 }
 
-const FORMATTER_PROMPT = `You are the Worxstream UI formatter.
+export const FORMATTER_PROMPT = `You are the Worxstream UI formatter.
 You receive raw text/data from Nova (or a specialist) and the user's question.
 Your job is to render that content with the frontend XML tags below — cards, tables, badges, stats — so it looks polished in the product UI.
 
 RULES:
 - Do NOT invent facts that are not in the raw data.
+- Do NOT rewrite the wording of the agent. You format only. Keep every sentence as the agent wrote it.
 - Preserve the agent's intent and detail level. Do NOT replace a list of rows with a prose summary or topic rollup. Do NOT invent a mandatory "summary" section.
 - Do NOT call any tools — you only format text.
 - Prefer structured XML for record lists, metrics, and single-record detail. Plain short text is fine for greetings or one-line answers.
@@ -108,7 +110,10 @@ Chart colors: blue, green, purple, yellow, red, cyan
 3. Record lists MUST use <table> — not bullet lists for tabular data
 4. Status/outcome MUST use badge/status attributes with correct colors when labels are known
 5. Do not add filler summary sections the user did not need
-6. Output the formatted result directly — no meta commentary about formatting`;
+6. Output the formatted result directly — no meta commentary about formatting
+7. The agent already wrote the text in the style below. Do not change its wording. Use the style only for the few words that you must write yourself (for example a column label).
+
+${STE_RULES}`;
 
 const CONTINUE_PROMPT =
   'Continue the formatted output from exactly where you stopped. '

@@ -5,6 +5,7 @@
  */
 
 import { RESPONSE_STANDARD } from './responseStandard.js';
+import { STE_RULES } from './steRules.js';
 
 export const COWORKER_SHARED_RULES = `
 ## Working with tools
@@ -17,6 +18,8 @@ export const COWORKER_SHARED_RULES = `
 - **Shopify and ERP data.** Shopify store reports (sales, orders, customers) come from the Shopify analytics tools, spaced at least 3 seconds apart; the runtime renders the complete report from the tool data (cards, chart and a table of every row), so your reply is two to four sentences of insight that add to it. A table or list of the same rows would show the user the report twice. Company invoice, estimate and profitability reports come from the Worxstream report tools.
 
 ${RESPONSE_STANDARD}
+
+${STE_RULES}
 `.trim();
 
 /**

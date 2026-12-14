@@ -106,13 +106,13 @@ export async function generateEstimateTags(
     );
     const tokens = (response.usage?.input_tokens || 0) + (response.usage?.output_tokens || 0);
     const parsed = parseTags(completeReplyText(response));
-    if (!parsed) return result('error', [], 'Aegis did not return readable tags.', tokens);
+    if (!parsed) return result('error', [], 'Aegis did not return tags that the system can read.', tokens);
 
     const existing = new Set((Array.isArray(payload?.tags) ? payload.tags : []).map((t) => String(t).trim().toLowerCase()));
     const tags = parsed.filter((t) => !existing.has(t.toLowerCase()));
     return tags.length ? result('generated', tags, '', tokens) : result('none', [], 'No new tags found in this estimate.', tokens);
   } catch (error) {
     console.error('❌ [Aegis] estimate tagging failed:', error?.message || error);
-    return result('error', [], 'Tags could not be generated. Restart the run to try again.');
+    return result('error', [], 'The system could not make the tags. Start the run again.');
   }
 }

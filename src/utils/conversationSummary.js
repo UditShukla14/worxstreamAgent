@@ -4,6 +4,7 @@
 
 import { config } from '../config/index.js';
 import { createMessage } from '../llm/anthropicClient.js';
+import { STE_FIELD_RULE } from '../nova/agents/steRules.js';
 import { getModelForTier } from '../analytics/taskModels.js';
 import { normalizeStoredMessages, messageContentToString, expandStoredMessagesForAgent } from './conversationHistory.js';
 import { computeContextBudget } from './contextBudget.js';
@@ -108,7 +109,8 @@ export async function maybeRefreshSummary({
       + '- Active entities (name → id; keep customer_id and other IDs verbatim)\n'
       + '- Decisions & outcomes\n'
       + '- Failures / constraints to avoid repeating\n'
-      + 'Prefer facts and IDs over prose. Bullet points only.',
+      + 'Prefer facts and IDs over prose. Bullet points only.\n'
+      + STE_FIELD_RULE,
     messages: [
       {
         role: 'user',

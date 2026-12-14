@@ -23,7 +23,7 @@ describe('coworker shared rules', () => {
   });
 
   it('includes conversation-native answering without shape taxonomy', () => {
-    assert.ok(COWORKER_SHARED_RULES.includes('you choose the representation'));
+    assert.ok(COWORKER_SHARED_RULES.includes('Choose the form that fits the data'));
     assert.ok(!COWORKER_SHARED_RULES.includes('ANSWER PROPORTIONALITY'));
     assert.ok(COWORKER_SHARED_RULES.includes('one page at a time'));
   });

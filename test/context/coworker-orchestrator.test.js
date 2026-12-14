@@ -32,7 +32,7 @@ describe('coworker orchestrator mode', () => {
   it('Nova is marked orchestrator with tool-search', () => {
     assert.equal(AGENT_DEFINITIONS.nova.orchestrator, true);
     assert.equal(AGENT_DEFINITIONS.nova.useToolSearch, true);
-    assert.ok(AGENT_DEFINITIONS.nova.systemPrompt.includes('no other agents'));
+    assert.ok(AGENT_DEFINITIONS.nova.systemPrompt.includes('No other agents are available'));
   });
 
   it('router descriptions exclude Nova orchestrator', () => {
@@ -86,7 +86,7 @@ describe('coworker orchestrator mode', () => {
   });
 
   it('shared rules are conversation-native with page-wise safety only', () => {
-    assert.ok(COWORKER_SHARED_RULES.includes('you choose the representation'));
+    assert.ok(COWORKER_SHARED_RULES.includes('Choose the form that fits the data'));
     assert.ok(!COWORKER_SHARED_RULES.includes('ANSWER PROPORTIONALITY'));
     assert.ok(COWORKER_SHARED_RULES.includes('one page at a time'));
   });

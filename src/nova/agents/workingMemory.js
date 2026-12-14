@@ -145,7 +145,7 @@ export function deriveWorkingSetDelta(ctx, turn) {
     if (pronoun) {
       delta.pendingClarification = {
         kind: `pick_${recent.entityType || 'entity'}`,
-        question: `Multiple ${recent.entityType || 'results'} match — which one?`,
+        question: `More than one ${recent.entityType || 'result'} matches. Which one do you mean?`,
         options: items.slice(0, 5).map((it, idx) => ({
           index: idx + 1,
           id: it.id,
@@ -288,7 +288,7 @@ export function detectClarificationNeeded(ctx, message) {
 
   return {
     kind: `pick_${recent.entityType || 'entity'}`,
-    question: `Multiple ${recent.entityType || 'matches'} found — which one do you mean?`,
+    question: `More than one ${recent.entityType || 'match'} was found. Which one do you mean?`,
     options: items.slice(0, 5).map((it, idx) => ({
       index: idx + 1,
       id: it.id,

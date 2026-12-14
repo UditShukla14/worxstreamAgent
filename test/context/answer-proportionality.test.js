@@ -14,7 +14,7 @@ const listPoliciesPath = join(__dirname, '../../src/nova/agents/policies/listPol
 describe('llm-native answer contracts (no shape taxonomy)', () => {
   it('coworkerRules has no ANSWER PROPORTIONALITY taxonomy', () => {
     assert.ok(!COWORKER_SHARED_RULES.includes('ANSWER PROPORTIONALITY'));
-    assert.ok(COWORKER_SHARED_RULES.includes('you choose the representation'));
+    assert.ok(COWORKER_SHARED_RULES.includes('Choose the form that fits the data'));
     assert.ok(COWORKER_SHARED_RULES.includes('one page at a time'));
   });
 
@@ -23,12 +23,12 @@ describe('llm-native answer contracts (no shape taxonomy)', () => {
     assert.ok(COWORKER_SHARED_RULES.includes('Markdown table'));
     assert.ok(COWORKER_SHARED_RULES.includes('<stats>'));
     assert.ok(COWORKER_SHARED_RULES.includes('<chart-data'));
-    assert.ok(COWORKER_SHARED_RULES.includes('instead of counting rows yourself'));
+    assert.ok(COWORKER_SHARED_RULES.includes('Do not count rows yourself'));
     assert.ok(COWORKER_SHARED_RULES.includes('"Showing N of M"'));
   });
 
   it('prompt base stays lean (context budget) and free of shouting', () => {
-    assert.ok(COWORKER_SHARED_RULES.length < 5600, `shared rules grew to ${COWORKER_SHARED_RULES.length} chars`);
+    assert.ok(COWORKER_SHARED_RULES.length < 7200, `shared rules grew to ${COWORKER_SHARED_RULES.length} chars`);
     assert.ok(!/\b(CRITICAL|MUST|NEVER|ALWAYS)\b/.test(COWORKER_SHARED_RULES));
     const soul = readFileSync(soulPath, 'utf8');
     assert.ok(soul.length < 3200, `SOUL.md grew to ${soul.length} chars`);

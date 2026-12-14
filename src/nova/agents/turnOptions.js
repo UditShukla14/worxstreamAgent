@@ -4,6 +4,7 @@
  */
 
 import { getModelLimits } from '../../llm/modelLimits.js';
+import { STE_RULES } from './steRules.js';
 
 export const EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high']);
 export const ANSWER_MODES = Object.freeze(['chat', 'research', 'report']);
@@ -44,39 +45,41 @@ export function turnSettingsFor(effort) {
   return { skipPlan: false, maxContinueSlices: undefined };
 }
 
-const SMALL_TALK_RULE = 'If the message is only a greeting, thanks or a short follow-up question, just answer it normally without this structure.';
+const SMALL_TALK_RULE = 'If the message is only a greeting, thanks or a short follow-up question, answer it normally. Do not use this structure.';
 
 /** Per-turn instructions for an answer mode ('' for chat). The web UI lays the answer out by these headings. */
 export function answerModePrompt(mode, { webSearch = false } = {}) {
   if (mode === 'research') {
     return [
       '[Answer mode: Research]',
-      'The user wants a researched answer. Gather evidence before concluding, and cross-check the claims that matter.',
+      'The user wants a researched answer. Collect evidence before you conclude. Cross-check the claims that matter.',
       webSearch
-        ? 'Use web_search for public information and the Worxstream tools for company data.'
-        : 'Web search is not available, so work from the Worxstream tools and say where outside information would be needed.',
-      'Structure the final answer in Markdown:',
-      '- Start with the answer in two or three sentences, with no heading above it.',
-      '- "## Key findings": a numbered list. Each finding is one claim followed by the evidence for it.',
-      '- "## Company data used": which records or reports and what period. Leave this section out if you used none.',
-      '- "## Open questions": what you could not confirm. Leave it out if there is nothing.',
-      'Do not write a list of web sources yourself: the app adds it under your answer.',
+        ? 'Use web_search for public information. Use the Worxstream tools for company data.'
+        : 'Web search is not available. Use the Worxstream tools. Say where you need outside information.',
+      'Write the final answer in Markdown with this structure:',
+      '- Start with the answer in two or three sentences. Put no heading above it.',
+      '- "## Key findings": a numbered list. Each finding is one claim and the evidence for it.',
+      '- "## Company data used": the records or reports that you used, and the period. Omit this section if you used none.',
+      '- "## Open questions": what you could not confirm. Omit it if there is nothing.',
+      'Do not write a list of web sources. The app adds it under your answer.',
       SMALL_TALK_RULE,
+      STE_RULES,
     ].join('\n');
   }
   if (mode === 'report') {
     return [
       '[Answer mode: Report]',
-      'The user wants a report they can print or send to someone else, so it has to make sense without this conversation.',
-      'Structure the final answer in Markdown, starting directly with the title:',
+      'The user wants a report to print or send to another person. The report must make sense without this conversation.',
+      'Write the final answer in Markdown. Start directly with the title:',
       '- "# <report title>"',
-      '- One line giving the scope: period, filters and the date of the data.',
+      '- One line for the scope: period, filters and the date of the data.',
       '- "## Summary": the conclusions in a few sentences.',
       '- "## Key figures": a <stats> block, when there are headline numbers.',
-      '- One "## <topic>" section per part of the analysis, with a table or chart where it helps.',
+      '- One "## <topic>" section for each part of the analysis. Add a table or chart where it helps.',
       '- "## Recommendations": specific next actions.',
-      'Every number comes from a tool result. Do not end with an offer of further help.',
+      'Every number comes from a tool result. Do not end with an offer of more help.',
       SMALL_TALK_RULE,
+      STE_RULES,
     ].join('\n');
   }
   return '';

@@ -3,6 +3,7 @@
  */
 
 import { WEB_SEARCH_PROMPT } from '../../llm/webSearch.js';
+import { steRulesFor } from './steRules.js';
 import { answerModePrompt, normalizeAnswerMode, normalizeEffort, turnSettingsFor } from './turnOptions.js';
 import { ATTACHMENT_PROMPT, conversationHasAttachments, withAttachmentNote } from './attachments.js';
 import {
@@ -83,7 +84,7 @@ import {
   turnsToPriorMessages,
 } from './conversationTurns.js';
 
-const GENERAL_CHAT_SYSTEM = 'You are a helpful assistant for Worxstream, a business management platform. Be concise and helpful.';
+const GENERAL_CHAT_SYSTEM = steRulesFor('You are Nova, the assistant in Worxstream, a business management platform. Give short, helpful answers.');
 
 /** User asks to resume a mid-task agent run. */
 function isContinueMessage(message) {
@@ -660,7 +661,7 @@ export async function runCoworkerTurn({
             ? executionPlan.steps
             : [
               'Understand the scheduled request',
-              'Call the minimum live tools needed',
+              'Call only the live tools that you need',
               'Return the result for delivery',
             ],
         };
