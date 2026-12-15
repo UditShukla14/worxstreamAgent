@@ -24,6 +24,7 @@ const EXPECTED = [
   'workspaces_query_rows',
   'workspaces_create_row',
   'workspaces_update_row',
+  'workspaces_import_rows',
   'workspaces_add_columns',
   'workspaces_update_column',
   'workspaces_create_view',
@@ -60,7 +61,7 @@ describe('workspaces tools', () => {
     setWorkspacesHttpClient(null);
   });
 
-  it('registers all fifteen tools (no trash tool)', () => {
+  it('registers all sixteen tools (no trash tool)', () => {
     const names = getToolRegistrySnapshot()
       .map((t) => t.name)
       .filter((n) => n.startsWith('workspaces_'))
@@ -135,10 +136,10 @@ describe('workspaces tools', () => {
   });
 
   describe('approval and parallel classification', () => {
-    const WRITES = ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row', 'workspaces_add_columns', 'workspaces_update_column', 'workspaces_create_view', 'workspaces_update_view', 'workspaces_share'];
+    const WRITES = ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row', 'workspaces_import_rows', 'workspaces_add_columns', 'workspaces_update_column', 'workspaces_create_view', 'workspaces_update_view', 'workspaces_share'];
     const READS = ['workspaces_search', 'workspaces_get_page', 'workspaces_list_templates', 'workspaces_get_database', 'workspaces_query_rows'];
 
-    it('every one of the 15 tools is classified, and only workspaces_share is held', async () => {
+    it('every one of the 16 tools is classified, and only workspaces_share is held', async () => {
       const { isWriteTool, NO_APPROVAL_TOOLS } = await import('../src/nova/agents/pendingConfirm.js');
       assert.equal(WRITES.length + READS.length, EXPECTED.length);
       for (const n of WRITES) assert.equal(isWriteTool(n), true, n);
@@ -416,7 +417,7 @@ describe('workspaces tools', () => {
         assert.equal(writeNeedsApproval({ toolName: n, blockId: 'b', context: {}, untrustedRead: true }), true, n);
         assert.equal(writeNeedsApproval({ toolName: n, blockId: 'b', context: {} }), false, `${n} without a read`);
       }
-      for (const n of ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row']) {
+      for (const n of ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row', 'workspaces_import_rows']) {
         assert.equal(writeNeedsApproval({ toolName: n, blockId: 'b', context: {}, untrustedRead: true }), false, n);
       }
       // already approved in this conversation: not held again

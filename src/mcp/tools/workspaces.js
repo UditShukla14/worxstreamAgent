@@ -7,6 +7,8 @@ import axios from 'axios';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { registerTool } from '../server.js';
+import { attachmentTables } from '../../nova/agents/attachments.js';
+import { buildRows, pickTable, saveInChunks } from './workspacesImport.js';
 import { config, getWorxstreamApiToken, getWorxstreamContext } from '../../config/index.js';
 
 const PREFIX = 'Workspaces (notes, wiki pages and custom trackers): ';
@@ -409,6 +411,55 @@ export function registerWorkspacesTools() {
           body: { title, values },
         }),
       ),
+  );
+
+  registerTool(
+    'workspaces_import_rows',
+    {
+      title: 'Import Spreadsheet Rows',
+      description: `${PREFIX}Add ALL rows of an attached spreadsheet (xlsx, xls, csv, tsv) to a database in bulk. The rows are read from the file by the server: do not write them yourself. Create the database and its columns first (workspaces_create_database), then call this once per sheet with the mapping of sheet headers to column ids ("name" is the row title). Only works in the message that attached the file. Cells that do not fit their column are left empty and counted.${MODULE_NOTE}`,
+      inputSchema: {
+        databaseId: z.string().describe('Database id'),
+        file: z.string().describe('The attached file name'),
+        sheet: z.string().optional().describe('Sheet name (default: the first sheet with rows)'),
+        columns: z
+          .array(z.object({
+            header: z.string().describe('Header in the sheet'),
+            columnId: z.string().describe('Column id in the database; "name" for the row title'),
+          }))
+          .min(1)
+          .describe('Which sheet header goes to which database column'),
+      },
+      capabilities: write('create'),
+    },
+    async ({ databaseId, file, sheet, columns }) => {
+      const table = pickTable(attachmentTables.getStore(), file, sheet);
+      if (!table) {
+        return asText({ ok: false, message: `No attached spreadsheet "${file}"${sheet ? ` with a sheet "${sheet}"` : ''} in this message. The file is only readable in the message that attached it; ask the user to attach it again.` });
+      }
+      const db = await callWorkspacesAPI({ method: 'GET', path: `/api/workspaces/items/${encodeURIComponent(databaseId)}` });
+      const schemaColumns = db?.schema?.columns;
+      if (!Array.isArray(schemaColumns)) return asText({ ok: false, message: 'That id is not a database.' });
+      let built;
+      try {
+        built = buildRows(table, schemaColumns, columns);
+      } catch (e) {
+        return asText({ ok: false, message: e.message });
+      }
+      if (!built.rows.length) return asText({ ok: false, message: 'The sheet has no rows to import.' });
+      const saved = await saveInChunks(built.rows, (chunk) =>
+        callWorkspacesAPI({ method: 'POST', path: `/api/workspaces/databases/${encodeURIComponent(databaseId)}/rows/bulk`, body: { rows: chunk } }),
+      );
+      return asText({
+        ok: !saved.error,
+        imported: saved.imported,
+        rowsInSheet: table.rows.length,
+        skippedEmptyRows: built.skippedEmptyRows,
+        cellsLeftEmpty: built.droppedCells,
+        ...(table.truncated ? { note: 'The sheet is longer than the read limit; only the first rows were read.' } : {}),
+        ...(saved.error ? { error: saved.error, message: `Saved ${saved.imported} rows, then stopped: ${saved.error}` } : {}),
+      });
+    },
   );
 
   registerTool(

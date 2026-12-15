@@ -67,7 +67,7 @@ import {
   TASK_TIERS,
 } from '../../analytics/taskModels.js';
 
-import { AttachmentError, buildAttachments } from '../agents/attachments.js';
+import { AttachmentError, attachmentTables, buildAttachments } from '../agents/attachments.js';
 
 const router = Router();
 
@@ -603,7 +603,8 @@ router.post('/stream', async (req, res) => {
 
     rex.startRequest(requestId, message);
 
-    const result = await runCoworkerTurn({
+    // The parsed spreadsheet tables are readable by the import tool for this turn only.
+    const result = await attachmentTables.run(files.tables, () => runCoworkerTurn({
       message,
       company_id: tenant.company_id,
       user_id: tenant.user_id,
@@ -621,7 +622,7 @@ router.post('/stream', async (req, res) => {
         attachments: files,
         abortSignal: abortController.signal,
       },
-    });
+    }));
 
     if (result.type === 'clarification') {
       sse({ type: 'done', agent: 'clarification', toolsUsed: [] });
