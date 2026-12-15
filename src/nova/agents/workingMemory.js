@@ -35,7 +35,7 @@ function suggestNextForError(toolName, errorMsg) {
   if (err.includes('tax')) return 'Call list_taxes or configure tax before retrying.';
   if (err.includes('customer')) return 'Resolve customer_id (300-series) via list_customers first.';
   if (tool.startsWith('create_invoice')) return 'Ensure customer_id, line_items, and tax are set.';
-  if (tool.startsWith('create_estimate')) return 'Ensure customer_id and line_items are set.';
+  if (tool.startsWith('create_estimate')) return 'Ensure customer_id and items (title, qty, sales_price) are set.';
   return 'Review the error and retry with corrected parameters.';
 }
 

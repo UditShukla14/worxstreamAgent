@@ -93,7 +93,7 @@ export function usesAgentChatConfirm(toolName) {
 
 /**
  * Creates and updates the app never holds, also in chats with files or web search (product decision): Nova only asks
- * about them in the chat. Other writes (deletes, sends, money documents, company settings) can still be held until
+ * about them in the chat. Other writes (deletes, sends, payment instructions, company settings) can still be held until
  * the user replies yes.
  */
 export const NO_APPROVAL_TOOLS = new Set([
@@ -110,11 +110,14 @@ export const NO_APPROVAL_TOOLS = new Set([
   'workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row',
   'workspaces_add_columns', 'workspaces_update_column', 'workspaces_create_view', 'workspaces_update_view',
   'create_product', 'update_product', 'quick_update_product_service',
+  // Sales and purchase documents run at once too (product decision, 2026-12-15).
+  'create_estimate', 'create_invoice', 'create_sales_order', 'create_purchase_order',
+  'create_bill', 'create_credit_memo', 'create_shipment_from_estimate',
 ]);
 
 /** Told to the model whenever its writes will need approval, so it asks once instead of once per record. */
 export const BATCH_APPROVAL_PROMPT = `[Approvals]
-There are no approval buttons: confirmations happen in the chat. Some changes (such as deletes, sends and invoices) are held by the app until the user replies yes. When the request needs several of those that do not depend on each other, call all of them in the same reply, so one yes covers them.`;
+There are no approval buttons: confirmations happen in the chat. Some changes (such as deletes and sends) are held by the app until the user replies yes. When the request needs several of those that do not depend on each other, call all of them in the same reply, so one yes covers them.`;
 
 export function shouldConfirmWrites(context = {}) {
   if (context._skipWriteConfirm) return false;

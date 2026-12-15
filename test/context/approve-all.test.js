@@ -4,8 +4,8 @@ import http from 'node:http';
 
 // A stand-in for the Claude API: the first reply asks for two writes that need approval.
 const TWO_WRITES = [
-  { type: 'tool_use', id: 't1', name: 'create_invoice', input: { title: 'One' } },
-  { type: 'tool_use', id: 't2', name: 'create_invoice', input: { title: 'Two' } },
+  { type: 'tool_use', id: 't1', name: 'delete_project', input: { project_id: '1', title: 'One' } },
+  { type: 'tool_use', id: 't2', name: 'delete_project', input: { project_id: '2', title: 'Two' } },
 ];
 const seen = [];
 // A queued reply is used once; after it the model just answers.

@@ -27,7 +27,13 @@ describe('writes without approval', () => {
     }
   });
 
-  it('never covers deletes, sends or money documents', () => {
-    for (const name of NO_APPROVAL_TOOLS) assert.doesNotMatch(name, /delete|send|invoice|bill|payment/);
+  it('covers sales and purchase documents', () => {
+    for (const name of ['create_estimate', 'create_invoice', 'create_sales_order', 'create_purchase_order', 'create_bill', 'create_credit_memo']) {
+      assert.equal(NO_APPROVAL_TOOLS.has(name), true, name);
+    }
+  });
+
+  it('never covers deletes, sends or payments', () => {
+    for (const name of NO_APPROVAL_TOOLS) assert.doesNotMatch(name, /delete|send|payment/);
   });
 });

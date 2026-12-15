@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import crypto from 'crypto';
 import { registerTool } from '../server.js';
+import { lineItemsSchema, buildDocumentLines } from './documentLines.js';
 import { callWorxstreamAPI, normalizeFilter } from '../../services/httpClient.js';
 import { config, getWorxstreamContext } from '../../config/index.js';
 import { redisGet, redisSet } from '../../services/redisClient.js';
@@ -141,26 +142,30 @@ export function registerEstimateTools() {
     'create_estimate',
     {
       title: 'Create Estimate',
-      description: 'Create an estimate header (customer, contact, dates, totals). This writes data: confirm customer, contact, issue date and totals with the user first. Line items are not added by this tool.',
+      description: 'Create an estimate as a Draft, prepared by the logged-in user, with its lines. Needs the customer, its billing and shipping address ids, issue date and at least one line (title, qty, sales_price). Totals are computed from the lines. Create it as soon as these are known.',
       inputSchema: {
         custom_number: z.string().optional().describe('Custom estimate number'),
-        contact_id: z.number().describe('Contact ID'),
-        customer_id: z.number().describe('Customer ID'),
+        customer_id: z.number().describe('Customer ID (300-series master id)'),
+        contact_id: z.number().optional().describe('Customer contact ID, when the customer has one'),
+        items: lineItemsSchema,
         job_name: z.string().optional().describe('Job name'),
         job_location: z.string().optional().describe('Job location'),
         issue_date: z.string().describe('Issue date (YYYY-MM-DD)'),
         valid_until_date: z.string().optional().describe('Valid until date (YYYY-MM-DD)'),
-        sub_total: z.number().describe('Subtotal'),
-        grand_total: z.number().describe('Grand total'),
         currency: z.string().optional().describe('Currency code (default: USD)'),
         notes: z.string().optional().describe('Notes'),
+        bill_to_address_id: z.number().optional().describe('Billing address ID of the customer (from list_addresses). Default: the customer\'s default billing address.'),
+        ship_to_address_id: z.number().optional().describe('Shipping address ID of the customer (from list_addresses). Default: same as billing.'),
+        prepared_by: z.string().optional().describe('Team member who prepared it. Default: the logged-in user, so leave it out.'),
+        status_id: z.number().optional().describe('Status ID. Default 99 (Draft), so leave it out.'),
       },
     },
     async (input) => {
       const { companyId, userId } = getWorxstreamContext();
+      const lines = buildDocumentLines(input.items);
       const result = await callWorxstreamAPI({
         method: 'POST',
-        endpoint: '/master-objects/store',
+        endpoint: '/master-objects/store-estimate',
         data: {
           company_id: companyId,
           user_id: userId,
@@ -172,18 +177,23 @@ export function registerEstimateTools() {
           job_location: input.job_location,
           issue_date: input.issue_date,
           valid_until_date: input.valid_until_date,
-          sub_total: input.sub_total,
-          discount_total: 0,
+          sub_total: lines.subTotal,
+          discount_total: lines.discountTotal,
           discount_source: '1',
+          tax_after_discount: 1,
           object_tax_percentage: 0,
-          object_tax_amount: 0,
+          object_tax_amount: lines.taxTotal,
           credit_card_tax_percentage: 0,
-          grand_total: input.grand_total,
+          grand_total: lines.grandTotal,
           gross_profit_total: 0,
           gross_profit_percentage: 0,
           currency: input.currency || 'USD',
           notes: input.notes,
-          sections: [],
+          bill_to_address_id: input.bill_to_address_id,
+          ship_to_address_id: input.ship_to_address_id ?? input.bill_to_address_id,
+          prepared_by: input.prepared_by ?? String(userId),
+          status_id: input.status_id ?? 99,
+          sections: lines.sections,
         },
       });
 
