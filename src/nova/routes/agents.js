@@ -68,6 +68,7 @@ import {
 } from '../../analytics/taskModels.js';
 
 import { AttachmentError, attachmentTables, buildAttachments } from '../agents/attachments.js';
+import { toolProgress } from '../agents/toolProgress.js';
 
 const router = Router();
 
@@ -604,7 +605,8 @@ router.post('/stream', async (req, res) => {
     rex.startRequest(requestId, message);
 
     // The parsed spreadsheet tables are readable by the import tool for this turn only.
-    const result = await attachmentTables.run(files.tables, () => runCoworkerTurn({
+    // Long tools report what they are doing as `status` events (shown in the chat as the activity line).
+    const result = await toolProgress.run((label) => sse({ type: 'status', label }), () => attachmentTables.run(files.tables, () => runCoworkerTurn({
       message,
       company_id: tenant.company_id,
       user_id: tenant.user_id,
@@ -622,7 +624,7 @@ router.post('/stream', async (req, res) => {
         attachments: files,
         abortSignal: abortController.signal,
       },
-    }));
+    })));
 
     if (result.type === 'clarification') {
       sse({ type: 'done', agent: 'clarification', toolsUsed: [] });

@@ -386,6 +386,7 @@ TOOL USAGE:
 - workspaces_list_templates then workspaces_create_database (templateId) for trackers; workspaces_get_database and workspaces_query_rows to inspect.
 - workspaces_add_columns / workspaces_update_column to add or change columns of an EXISTING database (rename, add options, change type). workspaces_create_view / workspaces_update_view to add or change views (filters, sorts, grouping) of an EXISTING database. Always call workspaces_get_database first to read the current columns and views.
 - workspaces_create_row / workspaces_update_row for tracker rows (title is the name column; values are keyed by column id).
+- workspaces_compare_databases to compare two databases (price lists, trackers) on the server: it returns the counts and the largest differences. Never read the rows of both with workspaces_query_rows; more than about 100 rows overloads the chat. Find both databases with workspaces_search first, then call it once.
 - workspaces_import_rows to add all rows of an attached spreadsheet to a database in one call (the server reads the rows from the file; never write them yourself). Create the database and its columns first, then map each sheet header to a column id ("name" is the row title).
 - workspaces_share to grant a company member access (the user must approve it).
 

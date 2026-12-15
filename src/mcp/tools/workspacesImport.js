@@ -5,6 +5,8 @@
 
 export const BULK_CHUNK = 500;
 const PARALLEL_CHUNKS = 3;
+/** Single-row inserts at the same time, when the Workspaces server has no bulk route. */
+const PARALLEL_ROWS = 10;
 
 const norm = (s) => String(s ?? '').trim().toLowerCase();
 const pad = (n) => String(n).padStart(2, '0');
@@ -130,8 +132,26 @@ export async function saveInChunks(rows, saveChunk) {
     for (const [j, r] of results.entries()) {
       if (r.status === 'fulfilled') imported += r.value?.created ?? group[j].length;
     }
-    const failed = results.find((r) => r.status === 'rejected');
-    if (failed) return { imported, error: failed.reason?.message || 'A chunk could not be saved.' };
+    const failed = results.find((r) => r.status === 'rejected' || r.value?.error);
+    if (failed) return { imported, error: failed.reason?.message || failed.value?.error || 'A chunk could not be saved.' };
   }
   return { imported };
+}
+
+/**
+ * One row per call, PARALLEL_ROWS at a time. Used when the server has no bulk route. Never throws: it returns how many
+ * rows were saved and the first error, and stops starting new rows after an error.
+ * @param {(row: object) => Promise<unknown>} saveRow
+ */
+export async function saveRowsIndividually(rows, saveRow) {
+  let created = 0;
+  let error;
+  for (let i = 0; i < rows.length && !error; i += PARALLEL_ROWS) {
+    const results = await Promise.allSettled(rows.slice(i, i + PARALLEL_ROWS).map((row) => saveRow(row)));
+    for (const r of results) {
+      if (r.status === 'fulfilled') created += 1;
+      else error ??= r.reason?.message || 'A row could not be saved.';
+    }
+  }
+  return error ? { created, error } : { created };
 }

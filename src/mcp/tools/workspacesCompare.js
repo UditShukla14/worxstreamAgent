@@ -1,0 +1,121 @@
+/**
+ * Compares two Workspaces databases row by row on the server, so the model gets a short result instead of reading
+ * thousands of rows (which overloads its context and makes the chat look frozen).
+ */
+
+const norm = (s) => String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+const round = (n, d = 2) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;
+const TOLERANCE = 0.005;
+
+/** What a cell shows: select ids become labels, lists are joined, empty is "". */
+function shown(column, raw) {
+  if (raw === undefined || raw === null || raw === '') return '';
+  if (column?.options && Array.isArray(column.options)) {
+    const label = (id) => column.options.find((o) => o.id === id)?.label ?? String(id);
+    return Array.isArray(raw) ? raw.map(label).join(', ') : label(raw);
+  }
+  if (Array.isArray(raw)) return raw.map(String).join(', ');
+  if (typeof raw === 'object') return JSON.stringify(raw);
+  return raw;
+}
+
+/** The cell value of a row for a column: the name column is the row title. */
+const cellOf = (row, column) => (column.id === 'name' ? row.title : row.values?.[column.id]);
+
+/**
+ * @param {{ title: string, columns: Array<{id:string,name:string,type:string,options?:object[]}>, rows: Array<{title:string,values?:object}> }} a
+ * @param {{ title: string, columns: object[], rows: object[] }} b same shape
+ * @param {{ key?: string, columns?: string[], maxDifferences?: number }} [opts] `key` is a column name or id (default: the name column)
+ */
+export function compareDatabases(a, b, opts = {}) {
+  const max = Math.min(Math.max(opts.maxDifferences ?? 40, 1), 100);
+  const byName = (cols) => new Map(cols.map((c) => [norm(c.name), c]));
+  const aCols = byName(a.columns);
+  const bCols = byName(b.columns);
+
+  const keyWanted = norm(opts.key || 'name');
+  const keyA = a.columns.find((c) => norm(c.id) === keyWanted || norm(c.name) === keyWanted);
+  if (!keyA) throw new Error(`"${opts.key}" is not a column of "${a.title}". Its columns are: ${a.columns.map((c) => c.name).join(', ')}.`);
+  const keyB = bCols.get(norm(keyA.name));
+  if (!keyB) throw new Error(`"${b.title}" has no column named "${keyA.name}". Its columns are: ${b.columns.map((c) => c.name).join(', ')}.`);
+
+  let wanted = [...aCols.values()].filter((c) => c.id !== keyA.id && bCols.has(norm(c.name)));
+  if (opts.columns?.length) {
+    const only = new Set(opts.columns.map(norm));
+    wanted = wanted.filter((c) => only.has(norm(c.name)) || only.has(norm(c.id)));
+    if (!wanted.length) throw new Error(`None of the requested columns exist in both databases. Shared columns: ${[...aCols.values()].filter((c) => c.id !== keyA.id && bCols.has(norm(c.name))).map((c) => c.name).join(', ') || 'none'}.`);
+  }
+  if (!wanted.length) throw new Error('The two databases have no shared columns to compare (apart from the key).');
+
+  const index = (rows, keyCol) => {
+    const map = new Map();
+    let duplicates = 0;
+    let noKey = 0;
+    for (const row of rows) {
+      const k = norm(shown(keyCol, cellOf(row, keyCol)));
+      if (!k) { noKey += 1; continue; }
+      if (map.has(k)) { duplicates += 1; continue; } // the first row with a key is compared
+      map.set(k, row);
+    }
+    return { map, duplicates, noKey };
+  };
+  const ia = index(a.rows, keyA);
+  const ib = index(b.rows, keyB);
+
+  const stats = new Map(wanted.map((c) => [c.name, { column: c.name, type: c.type, changed: 0, up: 0, down: 0, sumDelta: 0, sumPct: 0, pctCount: 0 }]));
+  const diffs = [];
+  let matched = 0;
+  let changedRows = 0;
+  for (const [k, ra] of ia.map) {
+    const rb = ib.map.get(k);
+    if (!rb) continue;
+    matched += 1;
+    let rowChanged = false;
+    for (const ca of wanted) {
+      const cb = bCols.get(norm(ca.name));
+      const va = shown(ca, cellOf(ra, ca));
+      const vb = shown(cb, cellOf(rb, cb));
+      const st = stats.get(ca.name);
+      if (ca.type === 'number' && typeof va === 'number' && typeof vb === 'number') {
+        const delta = vb - va;
+        if (Math.abs(delta) <= TOLERANCE) continue;
+        rowChanged = true;
+        st.changed += 1;
+        if (delta > 0) st.up += 1; else st.down += 1;
+        st.sumDelta += delta;
+        const pct = va !== 0 ? (delta / va) * 100 : null;
+        if (pct !== null) { st.sumPct += pct; st.pctCount += 1; }
+        diffs.push({ key: shown(keyA, cellOf(ra, keyA)), column: ca.name, from: va, to: vb, change: round(delta), percent: pct === null ? null : round(pct, 1), weight: Math.abs(pct ?? delta) });
+      } else if (String(va) !== String(vb)) {
+        rowChanged = true;
+        st.changed += 1;
+        diffs.push({ key: shown(keyA, cellOf(ra, keyA)), column: ca.name, from: va === '' ? null : va, to: vb === '' ? null : vb, weight: 0 });
+      }
+    }
+    if (rowChanged) changedRows += 1;
+  }
+  diffs.sort((x, y) => y.weight - x.weight);
+  const onlyIn = (from, other) => [...from.map].filter(([k]) => !other.map.has(k));
+  const onlyA = onlyIn(ia, ib);
+  const onlyB = onlyIn(ib, ia);
+  const keyName = (row, col) => String(shown(col, cellOf(row, col)));
+
+  return {
+    from: { database: a.title, rows: a.rows.length, duplicateKeys: ia.duplicates, rowsWithoutKey: ia.noKey },
+    to: { database: b.title, rows: b.rows.length, duplicateKeys: ib.duplicates, rowsWithoutKey: ib.noKey },
+    key: keyA.name,
+    columnsCompared: wanted.map((c) => c.name),
+    matchedRows: matched,
+    rowsWithChanges: changedRows,
+    rowsUnchanged: matched - changedRows,
+    onlyInFrom: { count: onlyA.length, sample: onlyA.slice(0, 15).map(([, r]) => keyName(r, keyA)) },
+    onlyInTo: { count: onlyB.length, sample: onlyB.slice(0, 15).map(([, r]) => keyName(r, keyB)) },
+    perColumn: [...stats.values()].map((s) => ({
+      column: s.column,
+      changedCells: s.changed,
+      ...(s.type === 'number' ? { increased: s.up, decreased: s.down, totalChange: round(s.sumDelta), averagePercent: s.pctCount ? round(s.sumPct / s.pctCount, 1) : null } : {}),
+    })),
+    differences: diffs.slice(0, max).map(({ weight, ...d }) => d),
+    ...(diffs.length > max ? { note: `Showing the ${max} largest of ${diffs.length} differences. Ask for a column or a larger limit to see more.` } : {}),
+  };
+}

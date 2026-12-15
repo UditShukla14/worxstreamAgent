@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
 import { ATTACHMENT_LIMITS, attachmentTables, buildAttachments } from '../../src/nova/agents/attachments.js';
-import { BULK_CHUNK, buildRows, coerceCell, pickTable, saveInChunks } from '../../src/mcp/tools/workspacesImport.js';
+import { BULK_CHUNK, buildRows, coerceCell, pickTable, saveInChunks, saveRowsIndividually } from '../../src/mcp/tools/workspacesImport.js';
 
 const book = (aoa) => {
   const wb = XLSX.utils.book_new();
@@ -101,5 +101,17 @@ describe('import logic', () => {
     const part = await saveInChunks(many, async (c) => { n += 1; if (n === 2) throw new Error('boom'); return { created: c.length }; });
     assert.equal(part.error, 'boom');
     assert.equal(part.imported, 2 * BULK_CHUNK); // first group of three: two saved, one failed; the next group never starts
+  });
+
+  it('saves one row at a time when asked, and reports the first error with the rows saved', async () => {
+    const rows = Array.from({ length: 25 }, (_, i) => ({ title: `R${i}` }));
+    assert.deepEqual(await saveRowsIndividually(rows, async () => ({})), { created: 25 });
+    let n = 0;
+    const r = await saveRowsIndividually(rows, async () => { n += 1; if (n === 3) throw new Error('nope'); return {}; });
+    assert.equal(r.error, 'nope');
+    assert.equal(r.created, 9); // the first group of ten: nine saved, one failed; no new group starts
+    const chunked = await saveInChunks(rows, async (c) => saveRowsIndividually(c, async () => { throw new Error('x'); }));
+    assert.equal(chunked.error, 'x');
+    assert.equal(chunked.imported, 0);
   });
 });

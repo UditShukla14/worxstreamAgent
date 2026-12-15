@@ -8,7 +8,9 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { registerTool } from '../server.js';
 import { attachmentTables } from '../../nova/agents/attachments.js';
-import { buildRows, pickTable, saveInChunks } from './workspacesImport.js';
+import { buildRows, pickTable, saveInChunks, saveRowsIndividually } from './workspacesImport.js';
+import { compareDatabases } from './workspacesCompare.js';
+import { reportProgress } from '../../nova/agents/toolProgress.js';
 import { config, getWorxstreamApiToken, getWorxstreamContext } from '../../config/index.js';
 
 const PREFIX = 'Workspaces (notes, wiki pages and custom trackers): ';
@@ -363,7 +365,7 @@ export function registerWorkspacesTools() {
     'workspaces_query_rows',
     {
       title: 'Query Workspaces Rows',
-      description: `${PREFIX}List rows in a database, optionally filtered/sorted by a view id. Returns at most \`limit\` rows (default ${DEFAULT_ROWS}); use \`offset\` to read on.${MODULE_NOTE}`,
+      description: `${PREFIX}List rows in a database, optionally filtered/sorted by a view id. Returns at most \`limit\` rows (default ${DEFAULT_ROWS}); use \`offset\` to read on. For a long database do NOT read page after page: to compare two databases use workspaces_compare_databases, and to count or total use the view filters.${MODULE_NOTE}`,
       inputSchema: {
         databaseId: z.string().describe('Database id'),
         viewId: z.string().optional().describe('View id'),
@@ -388,6 +390,52 @@ export function registerWorkspacesTools() {
         ...(res?.truncated ? { serverTruncated: true, serverNote: 'The database has more rows than the server returns at once (first 5000 only).' } : {}),
         ...(res?.ignored?.length ? { ignored: res.ignored } : {}),
       });
+    },
+  );
+
+  registerTool(
+    'workspaces_compare_databases',
+    {
+      title: 'Compare Workspaces Databases',
+      description: `${PREFIX}Compare two databases row by row ON THE SERVER and return a short result: matched rows, rows only in one of them, changed cells per column (with the average percent change for numbers) and the largest differences. Use it to compare price lists or any two trackers; never read both with workspaces_query_rows. Rows are matched by the key column (default: the name column); columns are matched by name. "from" is the first database, "to" the second.${MODULE_NOTE}`,
+      inputSchema: {
+        fromDatabaseId: z.string().describe('First database id (for example the older price list)'),
+        toDatabaseId: z.string().describe('Second database id (for example the newer price list)'),
+        key: z.string().optional().describe('Column name or id that identifies a row (default: the name column)'),
+        columns: z.array(z.string()).optional().describe('Only compare these column names (default: every column both databases have)'),
+        maxDifferences: z.number().int().min(1).max(100).optional().describe('How many of the largest differences to list (default 40, max 100)'),
+      },
+      capabilities: read('list'),
+    },
+    async ({ fromDatabaseId, toDatabaseId, key, columns, maxDifferences }) => {
+      reportProgress('Opening both databases…');
+      const open = async (id) => {
+        const item = await callWorkspacesAPI({ method: 'GET', path: `/api/workspaces/items/${encodeURIComponent(id)}` });
+        if (!Array.isArray(item?.schema?.columns)) throw new Error(`"${id}" is not a database.`);
+        return item;
+      };
+      const rowsOf = async (item) => {
+        const res = await callWorkspacesAPI({ method: 'GET', path: `/api/workspaces/databases/${encodeURIComponent(item.id)}/rows` });
+        const rows = Array.isArray(res?.rows) ? res.rows : [];
+        reportProgress(`Read ${rows.length} rows of "${item.title}"…`);
+        return { rows, truncated: res?.truncated === true };
+      };
+      try {
+        const [a, b] = await Promise.all([open(fromDatabaseId), open(toDatabaseId)]);
+        reportProgress(`Reading rows of "${a.title}" and "${b.title}"…`);
+        const [ra, rb] = await Promise.all([rowsOf(a), rowsOf(b)]);
+        reportProgress(`Matching ${ra.rows.length} rows with ${rb.rows.length} rows…`);
+        const result = compareDatabases(
+          { title: a.title, columns: a.schema.columns, rows: ra.rows },
+          { title: b.title, columns: b.schema.columns, rows: rb.rows },
+          { key, columns, maxDifferences },
+        );
+        reportProgress(`Compared: ${result.rowsWithChanges} rows changed, ${result.onlyInFrom.count + result.onlyInTo.count} only in one.`);
+        const cut = [ra.truncated && a.title, rb.truncated && b.title].filter(Boolean);
+        return asText({ ok: true, ...result, ...(cut.length ? { warning: `The server returns at most 5000 rows at once; only the first 5000 rows of ${cut.join(' and ')} were compared.` } : {}) });
+      } catch (e) {
+        return asText({ ok: false, message: e.message });
+      }
     },
   );
 
@@ -447,9 +495,26 @@ export function registerWorkspacesTools() {
         return asText({ ok: false, message: e.message });
       }
       if (!built.rows.length) return asText({ ok: false, message: 'The sheet has no rows to import.' });
-      const saved = await saveInChunks(built.rows, (chunk) =>
-        callWorkspacesAPI({ method: 'POST', path: `/api/workspaces/databases/${encodeURIComponent(databaseId)}/rows/bulk`, body: { rows: chunk } }),
-      );
+      const rowsPath = `/api/workspaces/databases/${encodeURIComponent(databaseId)}/rows`;
+      reportProgress(`Importing ${built.rows.length} rows from "${table.sheet}"…`);
+      let done = 0;
+      // An older Workspaces server has no bulk route (404): then each row is saved on its own, a few at a time.
+      let bulkMissing = false;
+      const saved = await saveInChunks(built.rows, async (chunk) => {
+        let result;
+        if (!bulkMissing) {
+          try {
+            result = await callWorkspacesAPI({ method: 'POST', path: `${rowsPath}/bulk`, body: { rows: chunk } });
+          } catch (e) {
+            if (e.status !== 404) throw e;
+            bulkMissing = true;
+          }
+        }
+        result ??= await saveRowsIndividually(chunk, (row) => callWorkspacesAPI({ method: 'POST', path: rowsPath, body: row }));
+        done += result?.created ?? 0;
+        reportProgress(`Imported ${done} of ${built.rows.length} rows…`);
+        return result;
+      });
       return asText({
         ok: !saved.error,
         imported: saved.imported,

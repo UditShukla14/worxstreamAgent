@@ -54,7 +54,7 @@ export function isWriteTool(toolName) {
   // SMS is a write too; its confirmation is owned by the draft→confirm chat flow (usesAgentChatConfirm).
   if (n === 'send_sms') return true;
   // Workspaces tools register capabilities by name only here: anything but search/get/list/query is a write.
-  if (n.startsWith('workspaces_') && !/^workspaces_(search|get_|list_|query_)/.test(n)) return true;
+  if (n.startsWith('workspaces_') && !/^workspaces_(search|get_|list_|query_|compare_)/.test(n)) return true;
   // Scribe schedule mutations (create/pause/resume/delete/run/update)
   if (n.startsWith('scribe_') && !n.includes('list') && !n.includes('get_')) return true;
   return false;

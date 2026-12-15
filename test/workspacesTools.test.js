@@ -25,6 +25,7 @@ const EXPECTED = [
   'workspaces_create_row',
   'workspaces_update_row',
   'workspaces_import_rows',
+  'workspaces_compare_databases',
   'workspaces_add_columns',
   'workspaces_update_column',
   'workspaces_create_view',
@@ -61,7 +62,7 @@ describe('workspaces tools', () => {
     setWorkspacesHttpClient(null);
   });
 
-  it('registers all sixteen tools (no trash tool)', () => {
+  it('registers all seventeen tools (no trash tool)', () => {
     const names = getToolRegistrySnapshot()
       .map((t) => t.name)
       .filter((n) => n.startsWith('workspaces_'))
@@ -137,9 +138,9 @@ describe('workspaces tools', () => {
 
   describe('approval and parallel classification', () => {
     const WRITES = ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row', 'workspaces_import_rows', 'workspaces_add_columns', 'workspaces_update_column', 'workspaces_create_view', 'workspaces_update_view', 'workspaces_share'];
-    const READS = ['workspaces_search', 'workspaces_get_page', 'workspaces_list_templates', 'workspaces_get_database', 'workspaces_query_rows'];
+    const READS = ['workspaces_search', 'workspaces_get_page', 'workspaces_list_templates', 'workspaces_get_database', 'workspaces_query_rows', 'workspaces_compare_databases'];
 
-    it('every one of the 16 tools is classified, and only workspaces_share is held', async () => {
+    it('every one of the 17 tools is classified, and only workspaces_share is held', async () => {
       const { isWriteTool, NO_APPROVAL_TOOLS } = await import('../src/nova/agents/pendingConfirm.js');
       assert.equal(WRITES.length + READS.length, EXPECTED.length);
       for (const n of WRITES) assert.equal(isWriteTool(n), true, n);
@@ -459,5 +460,95 @@ describe('workspaces tools', () => {
       assert.equal(r.success, false);
       assert.match(r.error, /Other/);
     });
+  });
+});
+
+describe('workspaces_import_rows', () => {
+  beforeEach(() => {
+    calls = [];
+    setWorkspacesHttpClient(stubHttp);
+    config.workspaces.baseUrl = 'http://workspaces.test';
+  });
+  afterEach(() => setWorkspacesHttpClient(null));
+
+  const table = { file: 'f.xlsx', sheet: 'S', headers: ['SKU', 'Price'], rows: [['A1', 10], ['B2', '12.5']], truncated: false };
+  const dbReply = { schema: { columns: [{ id: 'name', name: 'Name', type: 'text' }, { id: 'price', name: 'Price', type: 'number' }] } };
+
+  it('uses the bulk route, and falls back to single rows when the server answers 404', async () => {
+    const { attachmentTables } = await import('../src/nova/agents/attachments.js');
+    for (const bulkWorks of [true, false]) {
+      calls = [];
+      respond = async (o) => {
+        if (o.method === 'GET') return { data: dbReply };
+        if (String(o.url).endsWith('/rows/bulk') && !bulkWorks) {
+          const err = new Error('nf');
+          err.response = { status: 404, data: { error: { code: 'NOT_FOUND', message: 'Not found' } } };
+          throw err;
+        }
+        return { data: { created: 2 } };
+      };
+      const r = await attachmentTables.run([table], () => run('workspaces_import_rows', {
+        databaseId: 'd1', file: 'F.xlsx', columns: [{ header: 'SKU', columnId: 'name' }, { header: 'Price', columnId: 'price' }],
+      }));
+      assert.equal(r.imported, 2, `bulkWorks=${bulkWorks}`);
+      const posts = calls.filter((c) => c.method === 'POST').map((c) => String(c.url).split('/rows')[1]);
+      assert.deepEqual(posts, bulkWorks ? ['/bulk'] : ['/bulk', '', ''], `bulkWorks=${bulkWorks}`);
+    }
+  });
+
+  it('tells the model when the file is not in this message', async () => {
+    const r = await run('workspaces_import_rows', { databaseId: 'd1', file: 'gone.xlsx', columns: [{ header: 'a', columnId: 'name' }] });
+    assert.equal(r.ok, false);
+    assert.match(r.message, /attach it again/);
+  });
+});
+
+describe('workspaces_compare_databases', () => {
+  const colsA = [{ id: 'name', name: 'Name', type: 'text' }, { id: 'p', name: 'Price', type: 'number' }];
+  const colsB = [{ id: 'name', name: 'Name', type: 'text' }, { id: 'price2', name: 'price', type: 'number' }];
+  const mk = (id, title, columns, rows) => ({ item: { id, title, schema: { columns } }, rows });
+  const dbs = {
+    a: mk('a', 'Old list', colsA, [{ title: 'X1', values: { p: 100 } }, { title: 'X2', values: { p: 200 } }, { title: 'Gone', values: { p: 5 } }]),
+    b: mk('b', 'New list', colsB, [{ title: 'x1', values: { price2: 110 } }, { title: 'X2', values: { price2: 200 } }, { title: 'New', values: { price2: 9 } }]),
+  };
+  const setup = () => {
+    calls = [];
+    setWorkspacesHttpClient(stubHttp);
+    config.workspaces.baseUrl = 'http://workspaces.test';
+    respond = async (o) => {
+      const m = /\/(items|databases)\/([ab])(\/rows)?$/.exec(String(o.url));
+      if (!m) throw new Error(`unexpected ${o.url}`);
+      return { data: m[3] ? { rows: dbs[m[2]].rows } : dbs[m[2]].item };
+    };
+  };
+
+  it('compares on the server, matches columns by name and reports progress', async () => {
+    setup();
+    const { toolProgress } = await import('../src/nova/agents/toolProgress.js');
+    const seen = [];
+    const r = await toolProgress.run((l) => seen.push(l), () => run('workspaces_compare_databases', { fromDatabaseId: 'a', toDatabaseId: 'b' }));
+    assert.equal(r.ok, true);
+    assert.equal(r.matchedRows, 2);
+    assert.equal(r.rowsWithChanges, 1);
+    assert.deepEqual(r.onlyInFrom.sample, ['Gone']);
+    assert.deepEqual(r.onlyInTo.sample, ['New']);
+    assert.deepEqual(r.differences, [{ key: 'X1', column: 'Price', from: 100, to: 110, change: 10, percent: 10 }]);
+    assert.equal(r.perColumn[0].averagePercent, 10);
+    // 2 database reads + 2 row reads, nothing else: no paging through rows
+    assert.equal(calls.length, 4);
+    assert.ok(seen.some((l) => /Opening both/.test(l)) && seen.some((l) => /Read 3 rows of "Old list"/.test(l)) && seen.some((l) => /Compared:/.test(l)), seen.join(' | '));
+  });
+
+  it('says what is wrong instead of failing silently', async () => {
+    setup();
+    const r = await run('workspaces_compare_databases', { fromDatabaseId: 'a', toDatabaseId: 'b', key: 'Nope' });
+    assert.equal(r.ok, false);
+    assert.match(r.message, /not a column of "Old list"/);
+  });
+
+  it('is a read: it needs no approval after an untrusted read', async () => {
+    const { isWriteTool, writeNeedsApproval } = await import('../src/nova/agents/pendingConfirm.js');
+    assert.equal(isWriteTool('workspaces_compare_databases'), false);
+    assert.equal(writeNeedsApproval({ toolName: 'workspaces_compare_databases', blockId: 'b', context: {}, untrustedRead: true }), false);
   });
 });
