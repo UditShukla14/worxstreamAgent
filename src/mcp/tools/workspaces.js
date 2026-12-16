@@ -434,7 +434,7 @@ export function registerWorkspacesTools() {
       inputSchema: {
         databaseId: z.string().describe('Database id'),
         title: z.string().describe('Row title (name column)'),
-        values: z.record(z.unknown()).describe('Cell values by column id (do not send values.name)'),
+        values: z.record(z.string(), z.unknown()).describe('Cell values by column id (do not send values.name)'),
       },
       capabilities: write('create'),
     },
@@ -503,7 +503,7 @@ export function registerWorkspacesTools() {
       inputSchema: {
         rowId: z.string().describe('Row id'),
         title: z.string().optional(),
-        values: z.record(z.unknown()).optional(),
+        values: z.record(z.string(), z.unknown()).optional(),
       },
       capabilities: write('update'),
     },

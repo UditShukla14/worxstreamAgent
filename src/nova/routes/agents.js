@@ -588,7 +588,12 @@ router.post('/stream', async (req, res) => {
 
     // Client disconnect (Stop button aborts the fetch) cancels further model/tool rounds.
     const abortController = new AbortController();
+    // A long tool or code run sends nothing for a while: a comment line keeps proxies from dropping the stream.
+    const keepAlive = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) res.write(': ping\n\n');
+    }, 15_000);
     res.on('close', () => {
+      clearInterval(keepAlive);
       if (!res.writableEnded) abortController.abort();
     });
 

@@ -391,7 +391,7 @@ export function registerScribeTools() {
           .optional()
           .describe('Frozen body for send-only reminders (no Nova turn).'),
         steps: z
-          .array(z.record(z.any()))
+          .array(z.record(z.string(), z.any()))
           .optional()
           .describe('Frozen execution steps: tool or invoice_report, followed by compose and deliver.'),
         periods: z
@@ -700,7 +700,7 @@ export function registerScribeTools() {
         engine: z.enum(['nova', 'process', 'send_only']).optional(),
         subject_template: z.string().optional(),
         message_template: z.string().optional(),
-        steps: z.array(z.record(z.any())).optional(),
+        steps: z.array(z.record(z.string(), z.any())).optional(),
         periods: z.array(z.string()).optional(),
         metrics: z.array(z.string()).optional(),
         scope: z.string().optional(),
