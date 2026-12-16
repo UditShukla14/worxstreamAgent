@@ -19,6 +19,25 @@ function shown(column, raw) {
   return raw;
 }
 
+// "$1,200.00", "-€5", "1200". No leading zeros ("007" is a code) and no "1.200,00".
+const PRICE = /^(-?)\s*([$€£₹]?)\s*(-?)((?:[1-9]\d{0,2}(?:,\d{3})+|0|[1-9]\d*)(?:\.\d+)?)$/;
+
+/** A cell as a price: its number, its currency sign, and whether it is written as money. Null for other text. */
+function price(v) {
+  if (typeof v === 'number') return { n: v, sign: '', money: true };
+  const m = PRICE.exec(String(v).trim());
+  if (!m || (m[1] && m[3])) return null;
+  return { n: Number(m[4].replaceAll(',', '')) * (m[1] || m[3] ? -1 : 1), sign: m[2], money: Boolean(m[2]) || /,|\.\d\d$/.test(m[4]) };
+}
+
+/** Two cells as numbers, when at least one is clearly a price and the currencies do not differ. */
+function prices(va, vb) {
+  const a = price(va);
+  const b = price(vb);
+  if (!a || !b || !(a.money || b.money) || (a.sign && b.sign && a.sign !== b.sign)) return null;
+  return [a.n, b.n];
+}
+
 /** The cell value of a row for a column: the name column is the row title. */
 const cellOf = (row, column) => (column.id === 'name' ? row.title : row.values?.[column.id]);
 
@@ -76,16 +95,18 @@ export function compareDatabases(a, b, opts = {}) {
       const va = shown(ca, cellOf(ra, ca));
       const vb = shown(cb, cellOf(rb, cb));
       const st = stats.get(ca.name);
-      if (ca.type === 'number' && typeof va === 'number' && typeof vb === 'number') {
-        const delta = vb - va;
+      const pair = prices(va, vb);
+      if (pair) {
+        const [from, to] = pair;
+        const delta = to - from;
         if (Math.abs(delta) <= TOLERANCE) continue;
         rowChanged = true;
         st.changed += 1;
         if (delta > 0) st.up += 1; else st.down += 1;
         st.sumDelta += delta;
-        const pct = va !== 0 ? (delta / va) * 100 : null;
+        const pct = from !== 0 ? (delta / from) * 100 : null;
         if (pct !== null) { st.sumPct += pct; st.pctCount += 1; }
-        diffs.push({ key: shown(keyA, cellOf(ra, keyA)), column: ca.name, from: va, to: vb, change: round(delta), percent: pct === null ? null : round(pct, 1), weight: Math.abs(pct ?? delta) });
+        diffs.push({ key: shown(keyA, cellOf(ra, keyA)), column: ca.name, from, to, change: round(delta), percent: pct === null ? null : round(pct, 1), weight: Math.abs(pct ?? delta) });
       } else if (String(va) !== String(vb)) {
         rowChanged = true;
         st.changed += 1;
@@ -113,7 +134,7 @@ export function compareDatabases(a, b, opts = {}) {
     perColumn: [...stats.values()].map((s) => ({
       column: s.column,
       changedCells: s.changed,
-      ...(s.type === 'number' ? { increased: s.up, decreased: s.down, totalChange: round(s.sumDelta), averagePercent: s.pctCount ? round(s.sumPct / s.pctCount, 1) : null } : {}),
+      ...(s.type === 'number' || s.up + s.down ? { increased: s.up, decreased: s.down, totalChange: round(s.sumDelta), averagePercent: s.pctCount ? round(s.sumPct / s.pctCount, 1) : null } : {}),
     })),
     differences: diffs.map(({ weight, ...d }) => d), // largest percent change first
   };
