@@ -336,6 +336,17 @@ describe('workspaces tools', () => {
       assert.deepEqual(views[1].filters, [{ columnId: 'row_type', op: 'is', value: 'product' }]);
     });
 
+    it('create_view and update_view send filterJoin, and leave it out when not given', async () => {
+      const filters = [{ column: 'Row Type', op: 'is', value: 'product' }, { column: 'Name', op: 'contains', value: 'a' }];
+      await run('workspaces_create_view', { databaseId: 'd1', name: 'Either', filters, filterJoin: 'or' });
+      await run('workspaces_create_view', { databaseId: 'd1', name: 'Both', filters });
+      await run('workspaces_update_view', { databaseId: 'd1', view: 'all', filterJoin: 'or' });
+      const sent = calls.filter((c) => c.method === 'PATCH').map((c) => c.data.views);
+      assert.equal(sent[0][1].filterJoin, 'or');
+      assert.equal('filterJoin' in sent[1][1], false);
+      assert.equal(sent[2][0].filterJoin, 'or');
+    });
+
     it('create_view rejects an unknown option or column', async () => {
       for (const filters of [[{ column: 'Row Type', op: 'is', value: 'Nope' }], [{ column: 'Nope', op: 'is_empty' }]]) {
         calls = [];

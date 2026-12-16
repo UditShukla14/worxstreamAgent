@@ -15,8 +15,9 @@ export function askUserTool() {
   return {
     name: ASK_USER_TOOL_NAME,
     description:
-      'Ask the user to choose from options. Ask only when a lookup cannot answer: the record is not found, '
-      + 'there are several matches, or a required value is missing. Show names, never IDs. '
+      'Ask the user to choose from options. You decide when: use it when you are not sure what the user wants, '
+      + 'or need their input to continue. Ask before you repeat calls that make no progress or spend many tokens '
+      + 'on a guess. Do not ask for a fact that a tool, the conversation or the open page gives. Show names, never IDs. '
       + 'Call this tool alone, with no other tool call in the same turn. '
       + 'Do not also write the question or the options in your text.',
     input_schema: {

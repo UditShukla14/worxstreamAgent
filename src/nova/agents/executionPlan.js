@@ -36,6 +36,7 @@ Rules:
 - mode=direct: greetings, thanks, chitchat, or acknowledgements with no Worxstream work.
 - mode=clarify: critical info is missing AND cannot be resolved with lookup/list tools (true ambiguity of intent). Prefer execute when resolve_entity / list_* can find names→IDs. ask = one clear question.
 - A request about a Workspaces page, database or row (for example "update my page from my database") is mode=execute, never clarify. Step 1 is workspaces_search with the name that the user gave. Users swap the words page and database. Never ask the user for an ID.
+- A <page_context> line, in this message or earlier in the conversation, can name the record the user has open. "This", "it", "this item" and "all" mean that record and its contents. That is mode=execute, never clarify: step 1 reads the record. If you are still not sure after that, the agent that runs the plan asks the user.
 - mode=execute: any data lookup or action — steps are 1–8 short, ordered, tool-oriented actions (e.g. "Resolve customer Acme", "List their invoices page 1").
 - Never invent IDs, amounts, or tool results.
 - The user reads only the "ask" field. ${STE_FIELD_RULE}
