@@ -26,6 +26,7 @@ const EXPECTED = [
   'workspaces_update_row',
   'workspaces_import_rows',
   'workspaces_compare_databases',
+  'workspaces_save_comparison',
   'workspaces_add_columns',
   'workspaces_update_column',
   'workspaces_create_view',
@@ -62,7 +63,7 @@ describe('workspaces tools', () => {
     setWorkspacesHttpClient(null);
   });
 
-  it('registers all seventeen tools (no trash tool)', () => {
+  it('registers all eighteen tools (no trash tool)', () => {
     const names = getToolRegistrySnapshot()
       .map((t) => t.name)
       .filter((n) => n.startsWith('workspaces_'))
@@ -137,10 +138,10 @@ describe('workspaces tools', () => {
   });
 
   describe('approval and parallel classification', () => {
-    const WRITES = ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row', 'workspaces_import_rows', 'workspaces_add_columns', 'workspaces_update_column', 'workspaces_create_view', 'workspaces_update_view', 'workspaces_share'];
+    const WRITES = ['workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row', 'workspaces_import_rows', 'workspaces_add_columns', 'workspaces_update_column', 'workspaces_create_view', 'workspaces_update_view', 'workspaces_share', 'workspaces_save_comparison'];
     const READS = ['workspaces_search', 'workspaces_get_page', 'workspaces_list_templates', 'workspaces_get_database', 'workspaces_query_rows', 'workspaces_compare_databases'];
 
-    it('every one of the 17 tools is classified, and only workspaces_share is held', async () => {
+    it('every one of the 18 tools is classified, and only workspaces_share is held', async () => {
       const { isWriteTool, NO_APPROVAL_TOOLS } = await import('../src/nova/agents/pendingConfirm.js');
       assert.equal(WRITES.length + READS.length, EXPECTED.length);
       for (const n of WRITES) assert.equal(isWriteTool(n), true, n);
@@ -530,9 +531,10 @@ describe('workspaces_compare_databases', () => {
     assert.equal(r.ok, true);
     assert.equal(r.matchedRows, 2);
     assert.equal(r.rowsWithChanges, 1);
-    assert.deepEqual(r.onlyInFrom.sample, ['Gone']);
-    assert.deepEqual(r.onlyInTo.sample, ['New']);
-    assert.deepEqual(r.differences, [{ key: 'X1', column: 'Price', from: 100, to: 110, change: 10, percent: 10 }]);
+    assert.equal(r.complete, true);
+    assert.deepEqual(r.onlyInFrom, ['Gone']);
+    assert.deepEqual(r.onlyInTo, ['New']);
+    assert.deepEqual(r.differences, [['X1', 'Price', 100, 110, 10]]);
     assert.equal(r.perColumn[0].averagePercent, 10);
     // 2 database reads + 2 row reads, nothing else: no paging through rows
     assert.equal(calls.length, 4);
@@ -550,5 +552,64 @@ describe('workspaces_compare_databases', () => {
     const { isWriteTool, writeNeedsApproval } = await import('../src/nova/agents/pendingConfirm.js');
     assert.equal(isWriteTool('workspaces_compare_databases'), false);
     assert.equal(writeNeedsApproval({ toolName: 'workspaces_compare_databases', blockId: 'b', context: {}, untrustedRead: true }), false);
+  });
+});
+
+describe('comparison over long databases', () => {
+  const columns = [{ id: 'name', name: 'Name', type: 'text' }, { id: 'p', name: 'Price', type: 'number' }];
+  const rows = (n, add) => Array.from({ length: n }, (_, i) => ({ title: `S${i}`, values: { p: i + add } }));
+  let saved;
+  const setup = ({ pages = true } = {}) => {
+    calls = [];
+    saved = [];
+    setWorkspacesHttpClient(stubHttp);
+    config.workspaces.baseUrl = 'http://workspaces.test';
+    respond = async (o) => {
+      const url = String(o.url);
+      if (o.method === 'POST' && url.endsWith('/items')) return { data: { id: 'rep' } };
+      if (url.endsWith('/items/rep')) return { data: { id: 'rep', revision: 0, schema: { columns: [columns[0]] } } };
+      if (o.method === 'PATCH') return { data: {} };
+      if (url.endsWith('/rep/rows/bulk')) {
+        const body = typeof o.data === 'string' ? JSON.parse(o.data) : o.data;
+        saved.push(...body.rows);
+        return { data: { created: body.rows.length } };
+      }
+      const id = /(?:items|databases)\/([ab])(?:\/rows)?$/.exec(url)?.[1];
+      if (!id) throw new Error(`unexpected ${o.method} ${url}`);
+      if (url.includes('/items/')) return { data: { id, title: id, parentId: 'page1', schema: { columns } } };
+      // 7000 rows, 5000 at a time, as the server answers
+      const offset = pages ? Number(o.params?.offset ?? 0) : 0;
+      const all = rows(7000, id === 'a' ? 0 : 1);
+      return { data: { rows: all.slice(offset, offset + 5000), truncated: offset + 5000 < all.length, ...(offset ? { offset } : {}) } };
+    };
+  };
+  const ids = { fromDatabaseId: 'a', toDatabaseId: 'b' };
+
+  it('reads past 5000 rows and saves every difference', async () => {
+    setup();
+    const r = await run('workspaces_save_comparison', ids);
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.matchedRows, 7000);
+    assert.equal(r.saved, 7000);
+    assert.equal(saved.length, 7000);
+    assert.equal(r.warning, undefined);
+    const item = calls.find((c) => c.method === 'POST' && String(c.url).endsWith('/items'));
+    assert.match(JSON.stringify(item.data), /page1/);
+  });
+
+  it('gives examples, not thousands of rows, to the chat', async () => {
+    setup();
+    const r = await run('workspaces_compare_databases', ids);
+    assert.equal(r.complete, false);
+    assert.equal(r.differenceCount, 7000);
+    assert.equal(r.differences.length, 25);
+    assert.match(r.note, /workspaces_save_comparison/);
+  });
+
+  it('says so when the server cannot read past 5000 rows', async () => {
+    setup({ pages: false });
+    const r = await run('workspaces_compare_databases', ids);
+    assert.equal(r.matchedRows, 5000);
+    assert.match(r.warning, /must be updated/);
   });
 });

@@ -25,10 +25,10 @@ const cellOf = (row, column) => (column.id === 'name' ? row.title : row.values?.
 /**
  * @param {{ title: string, columns: Array<{id:string,name:string,type:string,options?:object[]}>, rows: Array<{title:string,values?:object}> }} a
  * @param {{ title: string, columns: object[], rows: object[] }} b same shape
- * @param {{ key?: string, columns?: string[], maxDifferences?: number }} [opts] `key` is a column name or id (default: the name column)
+ * @param {{ key?: string, columns?: string[] }} [opts] `key` is a column name or id (default: the name column)
+ * @returns the counts and EVERY difference and unmatched key; nothing is capped here
  */
 export function compareDatabases(a, b, opts = {}) {
-  const max = Math.min(Math.max(opts.maxDifferences ?? 40, 1), 100);
   const byName = (cols) => new Map(cols.map((c) => [norm(c.name), c]));
   const aCols = byName(a.columns);
   const bCols = byName(b.columns);
@@ -108,14 +108,65 @@ export function compareDatabases(a, b, opts = {}) {
     matchedRows: matched,
     rowsWithChanges: changedRows,
     rowsUnchanged: matched - changedRows,
-    onlyInFrom: { count: onlyA.length, sample: onlyA.slice(0, 15).map(([, r]) => keyName(r, keyA)) },
-    onlyInTo: { count: onlyB.length, sample: onlyB.slice(0, 15).map(([, r]) => keyName(r, keyB)) },
+    onlyInFrom: onlyA.map(([, r]) => keyName(r, keyA)),
+    onlyInTo: onlyB.map(([, r]) => keyName(r, keyB)),
     perColumn: [...stats.values()].map((s) => ({
       column: s.column,
       changedCells: s.changed,
       ...(s.type === 'number' ? { increased: s.up, decreased: s.down, totalChange: round(s.sumDelta), averagePercent: s.pctCount ? round(s.sumPct / s.pctCount, 1) : null } : {}),
     })),
-    differences: diffs.slice(0, max).map(({ weight, ...d }) => d),
-    ...(diffs.length > max ? { note: `Showing the ${max} largest of ${diffs.length} differences. Ask for a column or a larger limit to see more.` } : {}),
+    differences: diffs.map(({ weight, ...d }) => d), // largest percent change first
   };
+}
+
+/** Room for the lists in one chat answer (the agent cuts a tool result at 100,000 characters). */
+export const CHAT_CHARS = 60_000;
+const EXAMPLES = 25;
+
+/**
+ * What the model reads. Everything when it fits; otherwise the counts and some examples, and the complete lists are
+ * saved with workspaces_save_comparison (the model must not type thousands of rows).
+ */
+export function forChat(full, limit = CHAT_CHARS) {
+  const { differences, onlyInFrom, onlyInTo, ...summary } = full;
+  const rows = differences.map((d) => [d.key, d.column, d.from, d.to, d.percent ?? null]);
+  const counts = { differenceCount: rows.length, onlyInFromCount: onlyInFrom.length, onlyInToCount: onlyInTo.length };
+  const all = { ...summary, ...counts, differenceFields: ['key', 'column', 'from', 'to', 'percent'], differences: rows, onlyInFrom, onlyInTo };
+  if (JSON.stringify(all).length <= limit) return { complete: true, ...all };
+  return {
+    complete: false,
+    ...all,
+    differences: rows.slice(0, EXAMPLES),
+    onlyInFrom: onlyInFrom.slice(0, EXAMPLES),
+    onlyInTo: onlyInTo.slice(0, EXAMPLES),
+    note: `The full lists are too long to show in chat: these are examples only (largest changes first). Use workspaces_save_comparison to save every difference.`,
+  };
+}
+
+/**
+ * The report database: one row per difference and per unmatched key, so nothing is left out.
+ * @returns {{ columns: Array<{name:string,type:string}>, rows: Array<{title:string, cells:Record<string, unknown>}> }}
+ */
+export function reportRows(full) {
+  const numeric = full.differences.every((d) => [d.from, d.to].every((v) => v === null || typeof v === 'number'));
+  const type = numeric ? 'number' : 'text';
+  const value = (v) => (v === null || v === undefined ? undefined : numeric ? v : String(v));
+  const columns = [
+    { name: 'Status', type: 'text' },
+    { name: 'Field', type: 'text' },
+    { name: 'Old value', type },
+    { name: 'New value', type },
+    { name: 'Difference', type: 'number' },
+    { name: 'Change %', type: 'number' },
+  ];
+  const status = (d) => (d.change === undefined ? 'Changed' : d.change > 0 ? 'Increased' : 'Decreased');
+  const rows = [
+    ...full.differences.map((d) => ({
+      title: String(d.key),
+      cells: { Status: status(d), Field: d.column, 'Old value': value(d.from), 'New value': value(d.to), Difference: d.change, 'Change %': d.percent ?? undefined },
+    })),
+    ...full.onlyInFrom.map((k) => ({ title: k, cells: { Status: `Only in ${full.from.database}` } })),
+    ...full.onlyInTo.map((k) => ({ title: k, cells: { Status: `Only in ${full.to.database}` } })),
+  ];
+  return { columns, rows };
 }

@@ -108,7 +108,7 @@ export const NO_APPROVAL_TOOLS = new Set([
   // Workspaces content edits run at once (product decision). workspaces_share stays held: it changes who can see data.
   // Nova has no Workspaces delete tool.
   'workspaces_create_page', 'workspaces_write_page', 'workspaces_create_database', 'workspaces_create_row', 'workspaces_update_row',
-  'workspaces_add_columns', 'workspaces_update_column', 'workspaces_create_view', 'workspaces_update_view', 'workspaces_import_rows',
+  'workspaces_add_columns', 'workspaces_update_column', 'workspaces_create_view', 'workspaces_update_view', 'workspaces_import_rows', 'workspaces_save_comparison',
   'create_product', 'update_product', 'quick_update_product_service',
   // Sales and purchase documents run at once too (product decision, 2026-12-15).
   'create_estimate', 'create_invoice', 'create_sales_order', 'create_purchase_order',

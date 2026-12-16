@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { registerTool } from '../server.js';
 import { attachmentTables } from '../../nova/agents/attachments.js';
 import { buildRows, pickTable, saveInChunks, saveRowsIndividually } from './workspacesImport.js';
-import { compareDatabases } from './workspacesCompare.js';
+import { compareDatabases, forChat, reportRows } from './workspacesCompare.js';
 import { reportProgress } from '../../nova/agents/toolProgress.js';
 import { config, getWorxstreamApiToken, getWorxstreamContext } from '../../config/index.js';
 
@@ -17,13 +17,16 @@ const PREFIX = 'Workspaces (notes, wiki pages and custom trackers): ';
 const MODULE_NOTE =
   " Real tasks, projects, deals and stock live in WorxStream's own modules and must use those tools instead.";
 
-const asText = (result) => ({ content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] });
+// No indentation: the model reads this, and the spaces cost time on every later step.
+const asText = (result) => ({ content: [{ type: 'text', text: JSON.stringify(result) }] });
 const read = (action) => ({ domain: 'workspaces', entity: 'workspaces', action, safety: 'read' });
 const write = (action) => ({ domain: 'workspaces', entity: 'workspaces', action, safety: 'write' });
 
 const MAX_TEXT = 20_000;
 const DEFAULT_ROWS = 100;
 const MAX_ROWS = 500;
+/** The most rows one Workspaces database holds. */
+const REPORT_ROWS_PER_DB = 20_000;
 const MAX_COLUMNS = 30;
 const COLUMN_TYPES = ['text', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'checkbox', 'url', 'email', 'phone', 'files'];
 const OPTION_TYPES = ['select', 'multi_select', 'status'];
@@ -153,6 +156,78 @@ export function mergeSearchResults(first, second) {
   const seen = new Set(a.map((r) => r?.id));
   return { ...first, results: [...a, ...b.filter((r) => !seen.has(r?.id))] };
 }
+
+/** Saves many rows: bulk route in chunks, or one row per call on a server without it. Reports progress. */
+async function saveRows(databaseId, rows, verb, startLabel) {
+  const rowsPath = `/api/workspaces/databases/${encodeURIComponent(databaseId)}/rows`;
+  reportProgress(startLabel);
+  let done = 0;
+  // An older Workspaces server has no bulk route (404): then each row is saved on its own, a few at a time.
+  let bulkMissing = false;
+  return saveInChunks(rows, async (chunk) => {
+    let result;
+    if (!bulkMissing) {
+      try {
+        result = await callWorkspacesAPI({ method: 'POST', path: `${rowsPath}/bulk`, body: { rows: chunk } });
+      } catch (e) {
+        if (e.status !== 404) throw e;
+        bulkMissing = true;
+      }
+    }
+    result ??= await saveRowsIndividually(chunk, (row) => callWorkspacesAPI({ method: 'POST', path: rowsPath, body: row }));
+    done += result?.created ?? 0;
+    reportProgress(`${verb} ${done} of ${rows.length} rows…`);
+    return result;
+  });
+}
+
+/** Every row of a database. The server answers 5000 at a time; an older server cannot read past the first 5000. */
+async function readAllRows(item) {
+  const path = `/api/workspaces/databases/${encodeURIComponent(item.id)}/rows`;
+  const rows = [];
+  for (;;) {
+    const offset = rows.length;
+    const res = await callWorkspacesAPI({ method: 'GET', path, query: offset ? { offset } : undefined });
+    const page = Array.isArray(res?.rows) ? res.rows : [];
+    // An older server ignores `offset` and sends the first rows again.
+    if (offset && res?.offset !== offset) return { rows, incomplete: true };
+    rows.push(...page);
+    reportProgress(`Read ${rows.length} rows of "${item.title}"…`);
+    if (res?.truncated !== true || !page.length) return { rows, incomplete: false };
+  }
+}
+
+/** Reads both databases completely and compares them on the server. */
+async function compareOnServer({ fromDatabaseId, toDatabaseId, key, columns }) {
+  reportProgress('Opening both databases…');
+  const open = async (id) => {
+    const item = await callWorkspacesAPI({ method: 'GET', path: `/api/workspaces/items/${encodeURIComponent(id)}` });
+    if (!Array.isArray(item?.schema?.columns)) throw new Error(`"${id}" is not a database.`);
+    return item;
+  };
+  const [a, b] = await Promise.all([open(fromDatabaseId), open(toDatabaseId)]);
+  reportProgress(`Reading rows of "${a.title}" and "${b.title}"…`);
+  const [ra, rb] = await Promise.all([readAllRows(a), readAllRows(b)]);
+  reportProgress(`Matching ${ra.rows.length} rows with ${rb.rows.length} rows…`);
+  const full = compareDatabases(
+    { title: a.title, columns: a.schema.columns, rows: ra.rows },
+    { title: b.title, columns: b.schema.columns, rows: rb.rows },
+    { key, columns },
+  );
+  reportProgress(`Compared: ${full.rowsWithChanges} rows changed, ${full.onlyInFrom.length + full.onlyInTo.length} only in one.`);
+  const cut = [ra.incomplete && a.title, rb.incomplete && b.title].filter(Boolean);
+  const warning = cut.length
+    ? `The Workspaces server must be updated to read past 5000 rows: only the first 5000 rows of ${cut.join(' and ')} were compared.`
+    : undefined;
+  return { full, parentId: b.parentId ?? a.parentId ?? undefined, warning };
+}
+
+const compareInput = {
+  fromDatabaseId: z.string().describe('First database id (for example the older price list)'),
+  toDatabaseId: z.string().describe('Second database id (for example the newer price list)'),
+  key: z.string().optional().describe('Column name or id that identifies a row (default: the name column)'),
+  columns: z.array(z.string()).optional().describe('Only compare these column names (default: every column both databases have)'),
+};
 
 export function registerWorkspacesTools() {
   registerTool(
@@ -397,42 +472,79 @@ export function registerWorkspacesTools() {
     'workspaces_compare_databases',
     {
       title: 'Compare Workspaces Databases',
-      description: `${PREFIX}Compare two databases row by row ON THE SERVER and return a short result: matched rows, rows only in one of them, changed cells per column (with the average percent change for numbers) and the largest differences. Use it to compare price lists or any two trackers; never read both with workspaces_query_rows. Rows are matched by the key column (default: the name column); columns are matched by name. "from" is the first database, "to" the second.${MODULE_NOTE}`,
-      inputSchema: {
-        fromDatabaseId: z.string().describe('First database id (for example the older price list)'),
-        toDatabaseId: z.string().describe('Second database id (for example the newer price list)'),
-        key: z.string().optional().describe('Column name or id that identifies a row (default: the name column)'),
-        columns: z.array(z.string()).optional().describe('Only compare these column names (default: every column both databases have)'),
-        maxDifferences: z.number().int().min(1).max(100).optional().describe('How many of the largest differences to list (default 40, max 100)'),
-      },
+      description: `${PREFIX}Compare two databases row by row ON THE SERVER, over every row: counts, the change per column, every difference and every unmatched key (when the lists are too long for chat you get examples and "complete": false). Use it to ANSWER a question about differences; to put a report in Workspaces use workspaces_save_comparison instead, never write the rows yourself. Never read both databases with workspaces_query_rows. Rows are matched by the key column (default: the name column); columns are matched by name.${MODULE_NOTE}`,
+      inputSchema: compareInput,
       capabilities: read('list'),
     },
-    async ({ fromDatabaseId, toDatabaseId, key, columns, maxDifferences }) => {
-      reportProgress('Opening both databases…');
-      const open = async (id) => {
-        const item = await callWorkspacesAPI({ method: 'GET', path: `/api/workspaces/items/${encodeURIComponent(id)}` });
-        if (!Array.isArray(item?.schema?.columns)) throw new Error(`"${id}" is not a database.`);
-        return item;
-      };
-      const rowsOf = async (item) => {
-        const res = await callWorkspacesAPI({ method: 'GET', path: `/api/workspaces/databases/${encodeURIComponent(item.id)}/rows` });
-        const rows = Array.isArray(res?.rows) ? res.rows : [];
-        reportProgress(`Read ${rows.length} rows of "${item.title}"…`);
-        return { rows, truncated: res?.truncated === true };
-      };
+    async (input) => {
       try {
-        const [a, b] = await Promise.all([open(fromDatabaseId), open(toDatabaseId)]);
-        reportProgress(`Reading rows of "${a.title}" and "${b.title}"…`);
-        const [ra, rb] = await Promise.all([rowsOf(a), rowsOf(b)]);
-        reportProgress(`Matching ${ra.rows.length} rows with ${rb.rows.length} rows…`);
-        const result = compareDatabases(
-          { title: a.title, columns: a.schema.columns, rows: ra.rows },
-          { title: b.title, columns: b.schema.columns, rows: rb.rows },
-          { key, columns, maxDifferences },
-        );
-        reportProgress(`Compared: ${result.rowsWithChanges} rows changed, ${result.onlyInFrom.count + result.onlyInTo.count} only in one.`);
-        const cut = [ra.truncated && a.title, rb.truncated && b.title].filter(Boolean);
-        return asText({ ok: true, ...result, ...(cut.length ? { warning: `The server returns at most 5000 rows at once; only the first 5000 rows of ${cut.join(' and ')} were compared.` } : {}) });
+        const { full, warning } = await compareOnServer(input);
+        return asText({ ok: true, ...forChat(full), ...(warning ? { warning } : {}) });
+      } catch (e) {
+        return asText({ ok: false, message: e.message });
+      }
+    },
+  );
+
+  registerTool(
+    'workspaces_save_comparison',
+    {
+      title: 'Save Database Comparison Report',
+      description: `${PREFIX}Compare two databases and SAVE the complete report as a new database (one row per difference and per unmatched key, no limit). Use it when the user asks to report, save or put the differences in a page. The server writes every row; you only get the counts, so answer with a short summary.${MODULE_NOTE}`,
+      inputSchema: {
+        ...compareInput,
+        parentId: z.string().optional().describe('Page that gets the report database (default: the page that holds the second database)'),
+        title: z.string().optional().describe('Report title'),
+      },
+      capabilities: write('create'),
+    },
+    async ({ parentId, title, ...input }) => {
+      try {
+        const { full, parentId: sharedParent, warning } = await compareOnServer(input);
+        const { columns, rows } = reportRows(full);
+        const counts = {
+          matchedRows: full.matchedRows,
+          rowsWithChanges: full.rowsWithChanges,
+          onlyInFrom: full.onlyInFrom.length,
+          onlyInTo: full.onlyInTo.length,
+          perColumn: full.perColumn,
+        };
+        if (!rows.length) return asText({ ok: true, saved: 0, message: 'There are no differences, so no report was created.', ...counts });
+
+        const baseTitle = title || `Comparison: ${full.from.database} vs ${full.to.database}`;
+        const extra = normaliseColumns(columns);
+        const reports = [];
+        let saved = 0;
+        // A database holds 20,000 rows, so a longer report continues in further databases.
+        for (let at = 0, part = 1; at < rows.length; at += REPORT_ROWS_PER_DB, part += 1) {
+          const name = rows.length > REPORT_ROWS_PER_DB ? `${baseTitle} (part ${part})` : baseTitle;
+          reportProgress(`Creating report "${name}"…`);
+          const parent = parentId ?? sharedParent;
+          const created = await callWorkspacesAPI({
+            method: 'POST',
+            path: '/api/workspaces/items',
+            body: { kind: 'database', title: name, ...(parent ? { parentId: parent } : {}) },
+          });
+          const path = `/api/workspaces/items/${encodeURIComponent(created.id)}`;
+          const current = await callWorkspacesAPI({ method: 'GET', path });
+          await callWorkspacesAPI({
+            method: 'PATCH',
+            path: `/api/workspaces/databases/${encodeURIComponent(created.id)}/schema`,
+            body: { revision: current.revision, columns: [...(current.schema?.columns ?? []), ...extra] },
+          });
+          const idOf = new Map(extra.map((c) => [c.name, c.id]));
+          const chunk = rows.slice(at, at + REPORT_ROWS_PER_DB).map((r) => ({
+            title: r.title,
+            values: Object.fromEntries(Object.entries(r.cells).filter(([, v]) => v !== undefined).map(([n, v]) => [idOf.get(n), v])),
+          }));
+          const result = await saveRows(created.id, chunk, 'Saved', `Writing ${chunk.length} report rows…`);
+          saved += result.imported;
+          reports.push({ id: created.id, title: name });
+          if (result.error) {
+            return asText({ ok: false, saved, of: rows.length, reports, message: result.error, ...counts });
+          }
+        }
+        return asText({ ok: true, saved, of: rows.length, reports, ...counts, ...(warning ? { warning } : {}) });
       } catch (e) {
         return asText({ ok: false, message: e.message });
       }
@@ -495,26 +607,7 @@ export function registerWorkspacesTools() {
         return asText({ ok: false, message: e.message });
       }
       if (!built.rows.length) return asText({ ok: false, message: 'The sheet has no rows to import.' });
-      const rowsPath = `/api/workspaces/databases/${encodeURIComponent(databaseId)}/rows`;
-      reportProgress(`Importing ${built.rows.length} rows from "${table.sheet}"…`);
-      let done = 0;
-      // An older Workspaces server has no bulk route (404): then each row is saved on its own, a few at a time.
-      let bulkMissing = false;
-      const saved = await saveInChunks(built.rows, async (chunk) => {
-        let result;
-        if (!bulkMissing) {
-          try {
-            result = await callWorkspacesAPI({ method: 'POST', path: `${rowsPath}/bulk`, body: { rows: chunk } });
-          } catch (e) {
-            if (e.status !== 404) throw e;
-            bulkMissing = true;
-          }
-        }
-        result ??= await saveRowsIndividually(chunk, (row) => callWorkspacesAPI({ method: 'POST', path: rowsPath, body: row }));
-        done += result?.created ?? 0;
-        reportProgress(`Imported ${done} of ${built.rows.length} rows…`);
-        return result;
-      });
+      const saved = await saveRows(databaseId, built.rows, 'Imported', `Importing ${built.rows.length} rows from "${table.sheet}"…`);
       return asText({
         ok: !saved.error,
         imported: saved.imported,
