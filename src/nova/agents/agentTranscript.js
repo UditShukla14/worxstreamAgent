@@ -4,6 +4,7 @@
  */
 
 import { config } from '../../config/index.js';
+import { withoutCodeCalls } from '../../llm/codeExecution.js';
 
 const DEFAULT_MAX_RESULT_CHARS = 4000;
 
@@ -90,7 +91,7 @@ export function extractTurnAgentTranscript(allMessages, historyLength = 0) {
   if (!Array.isArray(allMessages) || allMessages.length === 0) return [];
 
   const start = Math.max(0, Number(historyLength) || 0);
-  const turn = allMessages.slice(start);
+  const turn = withoutCodeCalls(allMessages.slice(start));
   // First message is usually the user turn prompt (context + request) — skip it;
   // the plain user text is stored separately on the Conversation user message.
   const withoutTurnPrompt =

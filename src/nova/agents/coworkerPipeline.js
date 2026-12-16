@@ -776,6 +776,9 @@ export async function runCoworkerTurn({
         _abortSignal: options.abortSignal || null,
         _webSearch: webSearch,
         _attachmentBlocks: attachments?.blocks,
+        // Unattended runs call one tool at a time, which code that calls tools cannot do.
+        _codeExecution: config.codeExecution.enabled && useOrchestrator && options.scheduledDelivery !== true && options.oneToolAtATime !== true,
+        _dataFiles: attachments?.dataFiles,
         _conversationHasFiles: hasFiles,
         // Live token streaming: SSE chat only (not Scribe), and not when the opt-in formatter rewrites the text.
         _streamText: options.streamFormatter === true && options.formatOutput !== true,

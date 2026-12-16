@@ -102,6 +102,7 @@ export async function recordUsage(meta = {}, usage = null, model, responseModel 
       unattributed,
       ...billed,
       web_search_requests: cost.webSearchRequests,
+      code_execution_seconds: cost.codeExecutionSeconds,
       cost_usd: cost.providerCostUsd,
       created_at: now,
     };

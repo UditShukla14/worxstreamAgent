@@ -2,7 +2,8 @@
  * Files a user attaches to one chat message.
  *
  * They live in memory for that request only: nothing is written to disk or the database (the conversation keeps just
- * the file names), so a file can never be read by another user or company.
+ * the file names), so a file can never be read by another user or company. One exception: with code execution on,
+ * spreadsheets go to Anthropic's sandbox for the turn (codeExecution.js).
  *
  * Their contents are untrusted. The model is told they are data, and BaseAgent asks the user to approve writes in a
  * conversation that has files. The everyday creates and updates in NO_APPROVAL_TOOLS (pendingConfirm.js) are only
@@ -23,6 +24,8 @@ export const ATTACHMENT_LIMITS = {
   maxTextChars: 100_000,
   /** Rows read from one sheet for a bulk import. */
   maxImportRows: 5000,
+  /** Rows read from a file the code sandbox wrote (one database holds 20,000). */
+  maxGeneratedRows: 20_000,
   /** Rows of a long sheet shown to the model; the rest are imported by the tool, not read by the model. */
   sampleRows: 25,
 };
@@ -90,11 +93,17 @@ function matchesSignature(buffer, extension) {
   return true;
 }
 
+/** Tables of a spreadsheet or CSV the code sandbox wrote, in the shape the import tool reads. */
+export async function parseGeneratedTables(buffer, name) {
+  const parsed = await readSpreadsheet(buffer, name, ATTACHMENT_LIMITS.maxGeneratedRows);
+  return parsed.tables.map((t) => ({ file: name, ...t }));
+}
+
 /** Spreadsheets are parsed in a worker: the parser sees untrusted input, so it gets its own memory and a time limit. Resolves `{ text, tables }`. */
-function readSpreadsheet(buffer, name) {
+function readSpreadsheet(buffer, name, maxRows = ATTACHMENT_LIMITS.maxImportRows) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./sheetWorker.js', import.meta.url), {
-      workerData: { data: buffer, maxChars: ATTACHMENT_LIMITS.maxTextChars, maxRows: ATTACHMENT_LIMITS.maxImportRows },
+      workerData: { data: buffer, maxChars: ATTACHMENT_LIMITS.maxTextChars, maxRows },
       resourceLimits: { maxOldGenerationSizeMb: 256 },
     });
     const fail = () => reject(new AttachmentError(`Could not read the spreadsheet "${name}".`));
@@ -147,7 +156,7 @@ export function describeTables(tables, fileName) {
  * @throws {AttachmentError} with a message that can be shown to the user
  */
 export async function buildAttachments(input) {
-  if (input == null) return { names: [], blocks: [], tables: [] };
+  if (input == null) return { names: [], blocks: [], tables: [], dataFiles: [] };
   if (!Array.isArray(input)) throw new AttachmentError('attachments must be a list of files.');
   if (input.length > ATTACHMENT_LIMITS.maxFiles) {
     throw new AttachmentError(`Attach at most ${ATTACHMENT_LIMITS.maxFiles} files at a time.`);
@@ -156,6 +165,7 @@ export async function buildAttachments(input) {
   const names = [];
   const blocks = [];
   const tables = [];
+  const dataFiles = []; // spreadsheets as sent, for the code sandbox
   let totalBytes = 0;
   let textLeft = ATTACHMENT_LIMITS.maxTextChars;
 
@@ -200,6 +210,7 @@ export async function buildAttachments(input) {
       if (DELIMITED_TYPES.has(extension) && buffer.includes(0)) throw new AttachmentError(`"${name}" is not a text file.`);
       const parsed = await readSpreadsheet(buffer, name);
       for (const t of parsed.tables) tables.push({ file: name, ...t });
+      dataFiles.push({ name, buffer });
       // A long sheet is shown as a sample; the tool reads the rest from the parsed tables.
       text = describeTables(parsed.tables, name) ?? (SHEET_TYPES.has(extension) ? parsed.text : buffer.toString('utf8'));
     } else {
@@ -215,5 +226,5 @@ export async function buildAttachments(input) {
     });
   }
 
-  return { names, blocks, tables };
+  return { names, blocks, tables, dataFiles };
 }

@@ -22,6 +22,7 @@ import { estimateContextSize } from '../utils/tokenCounter.js';
 import { resolveModelRatesDetailed } from './modelPricing.js';
 import { computeEventCost } from './costing.js';
 import { WEB_SEARCH_USD_PER_REQUEST } from '../llm/webSearch.js';
+import { codeExecutionUsd, withoutCodeCalls } from '../llm/codeExecution.js';
 import { CREDIT_FLOOR_USD, computeRemainingUsd, getWallet, releaseCredit, reserveCredit, resolveMarkupRate } from './novaWallet.js';
 
 const MICROS = 1_000_000;
@@ -138,7 +139,7 @@ export async function runWithCreditBudget(budget, fn) {
  * @returns {{ inputTokens: number, inputCostUsd: number, outputPerTokenUsd: number }}
  */
 export function priceBoundsFor(params, scale = 1) {
-  const rawEstimate = estimateContextSize(params.system, params.messages, params.tools);
+  const rawEstimate = estimateContextSize(params.system, withoutCodeCalls(params.messages), params.tools);
   const inputTokens = Math.ceil(rawEstimate * INPUT_ESTIMATE_SAFETY * Math.max(1, scale));
   const { rates } = resolveModelRatesDetailed(params.model, { inputTokens });
   const dearestInputPerM = Math.max(rates.inputPerMillion, rates.cacheWritePerMillion || 0);
@@ -163,7 +164,9 @@ export function fitCallToBudget(budget, params) {
   budget.lastEstimatedInput = rawEstimate;
   // Searches are billed per request, so set their worst case aside too.
   const searchUses = params.tools?.find((t) => t.name === 'web_search')?.max_uses || 0;
-  const fixedCostUsd = inputCostUsd + searchUses * WEB_SEARCH_USD_PER_REQUEST;
+  // So is the smallest sandbox charge.
+  const sandboxUsd = params.tools?.some((t) => t.name === 'code_execution') ? codeExecutionUsd(1) : 0;
+  const fixedCostUsd = inputCostUsd + searchUses * WEB_SEARCH_USD_PER_REQUEST + sandboxUsd;
   const affordable = outputPerTokenUsd > 0 ? Math.floor((left - fixedCostUsd) / outputPerTokenUsd) : Infinity;
   if (!(affordable >= MIN_OUTPUT_TOKENS)) throw new CreditExhaustedError('budget');
 

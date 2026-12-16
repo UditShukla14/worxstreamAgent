@@ -58,6 +58,7 @@ const llmUsageEventSchema = new mongoose.Schema(
     input_tokens: { type: Number, default: 0 },
     /** Server-side web searches in this call; their fee is included in cost_usd. */
     web_search_requests: { type: Number, default: 0 },
+    code_execution_seconds: { type: Number, default: 0 },
     output_tokens: { type: Number, default: 0 },
     cache_creation_input_tokens: { type: Number, default: 0 },
     cache_read_input_tokens: { type: Number, default: 0 },

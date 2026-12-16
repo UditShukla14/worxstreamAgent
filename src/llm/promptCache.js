@@ -7,6 +7,8 @@
  * Prompts below the model's minimum cacheable size are simply not cached.
  */
 
+import { isCodeCall } from './codeExecution.js';
+
 const EPHEMERAL = Object.freeze({ type: 'ephemeral' });
 
 /** @param {string|Array} system */
@@ -25,6 +27,10 @@ export function cachedSystem(system) {
 export function withMessageCache(messages) {
   if (!Array.isArray(messages) || messages.length === 0) return messages;
   const last = messages[messages.length - 1];
+  // The API refuses a breakpoint on the result of a call made by code: that result is not in the model's context.
+  const answers = Array.isArray(last.content) ? last.content.at(-1)?.tool_use_id : undefined;
+  const before = messages[messages.length - 2]?.content;
+  if (answers && Array.isArray(before) && before.some((b) => b.id === answers && isCodeCall(b))) return messages;
   let blocks;
   if (typeof last.content === 'string') {
     if (!last.content) return messages;

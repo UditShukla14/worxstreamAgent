@@ -256,6 +256,14 @@ export const config = {
     /** Most searches one model call may run. */
     maxUses: parseInt(process.env.AGENT_WEB_SEARCH_MAX_USES || '5', 10) || 5,
   },
+  codeExecution: {
+    /** Server-wide switch for Anthropic's code sandbox (data analysis, database comparison). */
+    enabled: process.env.AGENT_CODE_EXECUTION !== 'off',
+    /** Anthropic list price per sandbox hour, billed to the company wallet. */
+    usdPerHour: parseFloat(process.env.CODE_EXECUTION_USD_PER_HOUR || '0.05'),
+    /** Anthropic bills at least this long for each use. */
+    minSeconds: parseInt(process.env.CODE_EXECUTION_MIN_SECONDS || '300', 10),
+  },
   agentRuntime: {
     /** Max chars of one tool result sent back to the model (full result is kept for UI widgets). */
     toolResultMaxChars: parseInt(process.env.AGENT_TOOL_RESULT_MAX_CHARS || '100000', 10),

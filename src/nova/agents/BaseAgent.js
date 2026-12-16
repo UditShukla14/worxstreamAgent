@@ -8,7 +8,7 @@
  */
 
 import { config, getWorxstreamContext } from '../../config/index.js';
-import { createMessage, streamMessage } from '../../llm/anthropicClient.js';
+import { createMessage, streamMessage, createSandboxFiles, recordCodeExecution } from '../../llm/anthropicClient.js';
 import { withPromptCaching } from '../../llm/promptCache.js';
 import { buildToolResultBlock, summarizeToolResult } from './toolResultContent.js';
 import { createDeltaCoalesceBuffer } from './streamSectionBuffer.js';
@@ -20,6 +20,17 @@ import {
   collectCitations,
   formatSources,
 } from '../../llm/webSearch.js';
+import {
+  CODE_CALLABLE_TOOLS,
+  CODE_EXECUTION_PROMPT,
+  isCodeBlock,
+  isCodeCall,
+  modelSupportsCodeExecution,
+  outputFileIds,
+  withCodeExecution,
+  withoutCodeCalls,
+} from '../../llm/codeExecution.js';
+import { attachmentTables, parseGeneratedTables } from './attachments.js';
 import { thinkingParamsFor, maxTokensWithThinking } from '../../llm/thinking.js';
 import { apiEffortFor, maxTokensForEffort } from './turnOptions.js';
 import { computeContextBudget, measuredInputTokens } from '../../utils/contextBudget.js';
@@ -350,7 +361,11 @@ export class BaseAgent {
    */
   async runWithEvents(message, context = {}, onEvent = () => {}) {
     const webSearch = context._webSearch === true;
-    const tools = webSearch ? [...this.getTools(), webSearchTool()] : this.getTools();
+    const codeExecution = context._codeExecution === true && modelSupportsCodeExecution(this._resolveModel(context));
+    const baseTools = webSearch ? [...this.getTools(), webSearchTool()] : this.getTools();
+    const tools = codeExecution ? withCodeExecution(baseTools) : baseTools;
+    // One sandbox per turn: its files are deleted and its time is billed when the turn ends, however it ends.
+    const sandbox = { files: codeExecution ? createSandboxFiles() : null, id: '', startedAt: 0, endedAt: 0, pending: false };
     const citations = new Map();
     let searched = false;
     let untrustedWorkspacesRead = false; // a Workspaces read in this run: page text is written by company members
@@ -449,413 +464,467 @@ export class BaseAgent {
       };
     };
 
+    try {
+      for (const file of (codeExecution && context._dataFiles) || []) {
+      try {
+        const block = await sandbox.files.upload(file);
+        messages[messages.length - 1].content = [block, ...[messages[messages.length - 1].content].flat()
+          .map((b) => (typeof b === 'string' ? { type: 'text', text: b } : b))];
+        sandbox.startedAt ||= Date.now(); // Anthropic bills sandbox time once a file is loaded
+      } catch (err) {
+        // The turn still has the sample rows and the import tool.
+        console.warn(`  ⚠️ [${this.name}] a file could not be put in the code sandbox: ${err.message}`);
+      }
+    }
+
     console.log(`\n🤖 [${this.name}] started (${tools.length} tools, up to ${maxSlices} continue slice(s))`);
 
-    for (let slice = 1; slice <= maxSlices; slice++) {
-      if (slice > 1) {
-        console.log(`  ↻ [${this.name}] continue slice ${slice}/${maxSlices}`);
-        onEvent({
-          type: 'task_progress',
-          status: 'continuing',
-          slice,
-          maxSlices,
-          toolsSoFar: toolsUsed.length,
-        });
-        onEvent({ type: 'status', label: 'Continuing your request…' });
-        messages.push({ role: 'user', content: CONTINUE_USER_NOTE });
-      }
-
-      let iterations = 0;
-      while (iterations < maxIterPerSlice && totalRounds < maxTotalRounds) {
-        if (isAborted()) return abortedResult();
-        if ((turnCostCap > 0 || creditCap != null) && turnCostUsd >= turnCostCap) {
-          spendCapHit = true;
-          creditCapHit = creditCap != null && turnCostUsd >= creditCap;
-          console.log(`  [cost cap] ${this.name}: ${creditCapHit ? 'credit' : 'per-turn'} cap reached ($${turnCostUsd.toFixed(4)} >= $${turnCostCap})`);
-          break;
-        }
-        iterations++;
-        totalRounds++;
-
-        const model = this._resolveModel(context);
-        // Extended thinking only for interactive streamed turns on models that support it.
-        const thinking = streamText && context._thinking !== false ? thinkingParamsFor(model) : null;
-        const configuredMax = config.anthropic.maxTokens?.agent ?? 4096;
-        const baseMax = thinking ? maxTokensWithThinking(model, configuredMax) : configuredMax;
-        // The user's effort choice. The bigger budget needs streaming, so unstreamed calls keep the usual one.
-        const apiEffort = apiEffortFor(model, context._effort);
-        const maxOut = streamText && apiEffort ? maxTokensForEffort(model, context._effort, baseMax) : baseMax;
-
-        // Compaction: exact size of the last request + what was appended since.
-        let callMessages = messages;
-        if (lastCallInput > 0) {
-          const budget = computeContextBudget({ model, reservedOutput: maxOut });
-          const projected = lastCallInput + countMessagesTokens(messages.slice(lastCallMessageCount));
-          if (projected > budget.hard) {
-            const edited = clearOldToolResults(messages, { keepRecent: 2 });
-            if (edited.cleared > 0) {
-              callMessages = edited.messages;
-              contextClears += edited.cleared;
-              console.log(`  🧹 [${this.name}] context ${projected}/${budget.usable} tokens — cleared ${edited.cleared} old tool result(s)`);
-            }
-          }
+      for (let slice = 1; slice <= maxSlices; slice++) {
+        // While code waits for a tool result, only tool results may follow.
+        if (slice > 1 && !sandbox.pending) {
+          console.log(`  ↻ [${this.name}] continue slice ${slice}/${maxSlices}`);
+          onEvent({
+            type: 'task_progress',
+            status: 'continuing',
+            slice,
+            maxSlices,
+            toolsSoFar: toolsUsed.length,
+          });
+          onEvent({ type: 'status', label: 'Continuing your request…' });
+          messages.push({ role: 'user', content: CONTINUE_USER_NOTE });
         }
 
-        const params = {
-          model,
-          max_tokens: maxOut,
-          system: this.systemPrompt,
-          messages: callMessages,
-        };
-        if (thinking) params.thinking = thinking;
-        if (apiEffort) params.output_config = { effort: apiEffort };
-        if (tools.length > 0) {
-          params.tools = tools;
-          params.tool_choice = { type: 'auto' };
-        }
-
-        // Searches run inside the model call, so they are reported block by block as the reply arrives.
-        const searchQueries = new Map();
-        const onSearchBlock = (block) => {
-          if (block?.type === 'server_tool_use' && block.name === 'web_search') {
-            searched = true;
-            searchQueries.set(block.id, block.input || {});
-            onEvent({ type: 'tool_use', id: block.id, tool: 'web_search', input: block.input || {} });
-          } else if (block?.type === 'web_search_tool_result') {
-            const ok = Array.isArray(block.content);
-            const result = ok ? { success: true } : { success: false, error: block.content?.error_code || 'Search failed' };
-            toolsUsed.push({ name: 'web_search', input: searchQueries.get(block.tool_use_id) || {}, ...result });
-            toolResultPayloads.push(result);
-            onEvent({
-              ...toolResultEvent({ id: block.tool_use_id, name: 'web_search' }, result, 0),
-              summary: ok ? `${block.content.length} result(s)` : result.error,
-            });
-          }
-        };
-
-        let response;
-        try {
-          if (streamText) {
-            // Coalesce tiny token deltas into short frames; a new text block in the same
-            // response is separated by a blank line (matches how rawText is joined).
-            let lastBlock = null;
-            let roundEmitted = false;
-            const flushBuf = createDeltaCoalesceBuffer((chunk) => {
-              streamedAny = true;
-              streamedAnswer += chunk;
-              onEvent({ type: 'text', content: chunk });
-            }, { maxDelayMs: 40, maxChars: 96 });
-            // Thinking summaries stream as their own events so the UI can show a collapsible "Thinking" block.
-            let thinkingOpen = false;
-            const thinkBuf = createDeltaCoalesceBuffer((chunk) => {
-              onEvent({ type: 'thinking', content: chunk });
-            }, { maxDelayMs: 60, maxChars: 160 });
-            const endThinking = () => {
-              thinkBuf.flush();
-              if (thinkingOpen) {
-                thinkingOpen = false;
-                onEvent({ type: 'thinking_end' });
-              }
-            };
-            try {
-              ({ message: response } = await streamMessage(
-                withPromptCaching(params),
-                this._usageMeta(context),
-                (delta, blockIndex) => {
-                  if (holdLiveText) return;
-                  if (roundEmitted && lastBlock != null && blockIndex > lastBlock + 1) flushBuf.push('\n');
-                  lastBlock = blockIndex;
-                  roundEmitted = true;
-                  flushBuf.push(delta);
-                },
-                signal ? { signal } : undefined,
-                thinking
-                  ? {
-                    onDelta: (delta) => {
-                      if (!thinkingOpen) {
-                        thinkingOpen = true;
-                        onEvent({ type: 'status', label: 'Thinking…' });
-                      }
-                      thinkBuf.push(delta);
-                    },
-                    onStop: endThinking,
-                  }
-                  : undefined,
-                (block) => {
-                  if (block?.type === 'server_tool_use' || block?.type === 'web_search_tool_result') flushBuf.flush();
-                  onSearchBlock(block);
-                },
-              ));
-            } finally {
-              endThinking();
-              flushBuf.flush();
-            }
-          } else {
-            response = await createMessage(
-              withPromptCaching(params),
-              this._usageMeta(context),
-              signal ? { signal } : undefined,
-            );
-            response.content?.forEach(onSearchBlock);
-          }
-        } catch (err) {
-          if (isAbortError(err)) return abortedResult();
-          if (err instanceof CreditExhaustedError) {
-            // Not even a short answer fits the credit left: stop here with the credit message (nothing was charged).
+        let iterations = 0;
+        while (iterations < maxIterPerSlice && totalRounds < maxTotalRounds) {
+          if (isAborted()) return abortedResult();
+          if ((turnCostCap > 0 || creditCap != null) && turnCostUsd >= turnCostCap) {
             spendCapHit = true;
-            creditCapHit = true;
-            console.log(`  [credit guard] ${this.name}: the credit left cannot cover another model call`);
+            creditCapHit = creditCap != null && turnCostUsd >= creditCap;
+            console.log(`  [cost cap] ${this.name}: ${creditCapHit ? 'credit' : 'per-turn'} cap reached ($${turnCostUsd.toFixed(4)} >= $${turnCostCap})`);
             break;
           }
-          throw err;
-        }
-        lastCallModel = response.model || model;
-        lastCallUsage = response.usage || null;
-        lastCallInput = measuredInputTokens(response.usage);
-        turnCostUsd += computeEventCost({ model, responseModel: response.model, usage: response.usage, markupRate: 0 }).providerCostUsd;
-        lastCallMessageCount = messages.length; // everything pushed after this is new input next round
+          iterations++;
+          totalRounds++;
 
-        if (response.usage) {
-          totalInputTokens += response.usage.input_tokens || 0;
-          totalOutputTokens += response.usage.output_tokens || 0;
-          onEvent({
-            type: 'usage',
-            input_tokens: totalInputTokens,
-            output_tokens: totalOutputTokens,
-            total_tokens: totalInputTokens + totalOutputTokens,
-          });
-        }
+          const model = this._resolveModel(context);
+          // Extended thinking only for interactive streamed turns on models that support it.
+          const thinking = streamText && context._thinking !== false ? thinkingParamsFor(model) : null;
+          const configuredMax = config.anthropic.maxTokens?.agent ?? 4096;
+          const baseMax = thinking ? maxTokensWithThinking(model, configuredMax) : configuredMax;
+          // The user's effort choice. The bigger budget needs streaming, so unstreamed calls keep the usual one.
+          const apiEffort = apiEffortFor(model, context._effort);
+          const maxOut = streamText && apiEffort ? maxTokensForEffort(model, context._effort, baseMax) : baseMax;
 
-        collectCitations(response.content, citations);
-
-        // A long search turn is handed back unfinished: send it as is and the model carries on.
-        if (response.stop_reason === 'pause_turn') {
-          messages.push({ role: 'assistant', content: response.content });
-          lastRawText = `${lastRawText}${joinTextBlocks(response.content)}`;
-          continue;
-        }
-
-        const hasToolUse = response.content?.some((block) => block?.type === 'tool_use');
-        if (response.stop_reason === 'max_tokens' && !hasToolUse) {
-          console.log(`  ⚠️ [${this.name}] stop_reason=max_tokens — continuing…`);
-          const replay = dropUnansweredSearches(response.content);
-          if (replay.length) {
-            messages.push({ role: 'assistant', content: replay });
-          }
-          const partial = joinTextBlocks(response.content);
-          if (partial) lastRawText = `${lastRawText}${partial}`;
-          messages.push({ role: 'user', content: TRUNCATED_CONTINUE_NOTE });
-          continue;
-        }
-
-        // A max_tokens response can still contain a complete tool_use block.
-        // Process it exactly like stop_reason=tool_use; sending a plain
-        // continuation message after an assistant tool_use violates Anthropic's
-        // required assistant-tool_use → user-tool_result sequence.
-        if (response.stop_reason === 'tool_use' || hasToolUse) {
-          const allToolUseBlocks = response.content.filter((b) => b.type === 'tool_use');
-          // Scheduled runs use the same sequential tool loop as chat: one
-          // tool call, one result, then Nova gets another turn. If the model
-          // emits a batch anyway, retain only the first tool_use block in the
-          // assistant message so no unpaired tool IDs enter the next request.
-          const toolUseBlocks = context._oneToolAtATime === true
-            ? allToolUseBlocks.slice(0, 1)
-            : allToolUseBlocks;
-          const assistantContent = context._oneToolAtATime === true
-            ? response.content.filter((block) => (
-              block?.type !== 'tool_use' || block === toolUseBlocks[0]
-            ))
-            : response.content;
-          messages.push({ role: 'assistant', content: assistantContent });
-
-          // Stop pressed while the model was answering: start no tool at all (parallel batches included).
-          if (isAborted()) return abortedResult();
-
-          const toolResults = [];
-          const normalizeInput = (b) => {
-            const raw = b.input || {};
-            return b.name?.startsWith('list_') ? normalizeListInput(raw) : raw;
-          };
-          // Independent read-only calls in one model turn run concurrently.
-          // Text streamed before this tool round was narration, not the answer.
-          streamedAnswer = '';
-          const runParallel = context._oneToolAtATime !== true && canRunInParallel(toolUseBlocks);
-          if (runParallel) {
-            for (const b of toolUseBlocks) {
-              onEvent({ type: 'tool_use', id: b.id, tool: b.name, input: normalizeInput(b) });
-            }
-          }
-          const prefetched = runParallel
-            ? await runReadToolsInParallel(
-              toolUseBlocks,
-              normalizeInput,
-              { agent: this.name, userMessage: message },
-              (b, result, durationMs) => onEvent(toolResultEvent(b, result, durationMs)),
-            )
-            : null;
-          // After reading web pages or in a chat with attached files, writes need approval, so text in a
-          // page or a file cannot steer one. Everyday creates and updates are exempt (NO_APPROVAL_TOOLS).
-          const needsApproval = (b) =>
-            writeNeedsApproval({ toolName: b.name, blockId: b.id, context, searched, untrustedRead: untrustedWorkspacesRead });
-          for (const block of toolUseBlocks) {
-            // Stop between tool calls; one already in flight is allowed to finish.
-            if (isAborted()) return abortedResult();
-            console.log(`  🔧 [${this.name}] → ${block.name}`);
-            const originalInput = block.input || {};
-            const normalizedInput = block.name?.startsWith('list_')
-              ? normalizeListInput(originalInput)
-              : originalInput;
-            if (!prefetched) onEvent({ type: 'tool_use', id: block.id, tool: block.name, input: normalizedInput });
-
-            // Same write already UI-approved this conversation — reuse result
-            // (prevents approve → "continue" → re-confirm loops / duplicate creates).
-            if (isWriteTool(block.name) && !usesAgentChatConfirm(block.name)) {
-              const recent = await getRecentConfirmedWrite(context._planRef || {});
-              const fp = fingerprintWriteInput(block.name, normalizedInput);
-              if (recent && recent.tool === block.name && recent.inputFingerprint === fp) {
-                console.log(`  ♻️ [${this.name}] ${block.name} already confirmed — reusing result`);
-                const cached = recent.result || {
-                  success: true,
-                  message: 'Write already executed after user approval; do not call again.',
-                };
-                toolsUsed.push({
-                  name: block.name,
-                  input: normalizedInput,
-                  success: cached.success !== false,
-                });
-                toolResultPayloads.push(cached);
-                onEvent(toolResultEvent(block, cached, 0));
-                toolResults.push(buildToolResultBlock(block.id, cached));
-                continue;
+          // Compaction: exact size of the last request + what was appended since.
+          let callMessages = messages;
+          if (lastCallInput > 0) {
+            const budget = computeContextBudget({ model, reservedOutput: maxOut });
+            const projected = lastCallInput + countMessagesTokens(withoutCodeCalls(messages.slice(lastCallMessageCount)));
+            if (projected > budget.hard && !sandbox.pending) {
+              const edited = clearOldToolResults(messages, { keepRecent: 2 });
+              if (edited.cleared > 0) {
+                callMessages = edited.messages;
+                contextClears += edited.cleared;
+                console.log(`  🧹 [${this.name}] context ${projected}/${budget.usable} tokens — cleared ${edited.cleared} old tool result(s)`);
               }
             }
+          }
 
-            if (needsApproval(block)) {
-              // Every write the model asked for in this reply is shown together, so one approval covers them all.
-              const actions = toolUseBlocks
-                .slice(toolUseBlocks.indexOf(block))
-                .filter((b) => isWriteTool(b.name))
-                .map((b) => ({ tool: b.name, input: normalizeInput(b) }));
-              console.log(`  ⏸️ [${this.name}] ${actions.length} write(s) gated — awaiting confirmation`);
-              const confirmationId = await storePendingConfirm(
-                context._planRef || {},
-                {
+          const params = {
+            model,
+            max_tokens: maxOut,
+            system: codeExecution ? `${this.systemPrompt}\n\n${CODE_EXECUTION_PROMPT}` : this.systemPrompt,
+            messages: callMessages,
+          };
+          if (sandbox.id) params.container = sandbox.id;
+          if (thinking) params.thinking = thinking;
+          if (apiEffort) params.output_config = { effort: apiEffort };
+          if (tools.length > 0) {
+            params.tools = tools;
+            params.tool_choice = { type: 'auto' };
+          }
+
+          // Searches run inside the model call, so they are reported block by block as the reply arrives.
+          const searchQueries = new Map();
+          const onSearchBlock = (block) => {
+            if (isCodeBlock(block)) {
+              onEvent({ type: 'status', label: 'Running code…' });
+            } else if (block?.type === 'server_tool_use' && block.name === 'web_search') {
+              searched = true;
+              searchQueries.set(block.id, block.input || {});
+              onEvent({ type: 'tool_use', id: block.id, tool: 'web_search', input: block.input || {} });
+            } else if (block?.type === 'web_search_tool_result') {
+              const ok = Array.isArray(block.content);
+              const result = ok ? { success: true } : { success: false, error: block.content?.error_code || 'Search failed' };
+              toolsUsed.push({ name: 'web_search', input: searchQueries.get(block.tool_use_id) || {}, ...result });
+              toolResultPayloads.push(result);
+              onEvent({
+                ...toolResultEvent({ id: block.tool_use_id, name: 'web_search' }, result, 0),
+                summary: ok ? `${block.content.length} result(s)` : result.error,
+              });
+            }
+          };
+
+          let response;
+          const callStartedAt = Date.now();
+          try {
+            if (streamText) {
+              // Coalesce tiny token deltas into short frames; a new text block in the same
+              // response is separated by a blank line (matches how rawText is joined).
+              let lastBlock = null;
+              let roundEmitted = false;
+              const flushBuf = createDeltaCoalesceBuffer((chunk) => {
+                streamedAny = true;
+                streamedAnswer += chunk;
+                onEvent({ type: 'text', content: chunk });
+              }, { maxDelayMs: 40, maxChars: 96 });
+              // Thinking summaries stream as their own events so the UI can show a collapsible "Thinking" block.
+              let thinkingOpen = false;
+              const thinkBuf = createDeltaCoalesceBuffer((chunk) => {
+                onEvent({ type: 'thinking', content: chunk });
+              }, { maxDelayMs: 60, maxChars: 160 });
+              const endThinking = () => {
+                thinkBuf.flush();
+                if (thinkingOpen) {
+                  thinkingOpen = false;
+                  onEvent({ type: 'thinking_end' });
+                }
+              };
+              try {
+                ({ message: response } = await streamMessage(
+                  withPromptCaching(params),
+                  this._usageMeta(context),
+                  (delta, blockIndex) => {
+                    if (holdLiveText) return;
+                    if (roundEmitted && lastBlock != null && blockIndex > lastBlock + 1) flushBuf.push('\n');
+                    lastBlock = blockIndex;
+                    roundEmitted = true;
+                    flushBuf.push(delta);
+                  },
+                  signal ? { signal } : undefined,
+                  thinking
+                    ? {
+                      onDelta: (delta) => {
+                        if (!thinkingOpen) {
+                          thinkingOpen = true;
+                          onEvent({ type: 'status', label: 'Thinking…' });
+                        }
+                        thinkBuf.push(delta);
+                      },
+                      onStop: endThinking,
+                    }
+                    : undefined,
+                  (block) => {
+                    if (block?.type === 'server_tool_use' || block?.type === 'web_search_tool_result') flushBuf.flush();
+                    onSearchBlock(block);
+                  },
+                ));
+              } finally {
+                endThinking();
+                flushBuf.flush();
+              }
+            } else {
+              response = await createMessage(
+                withPromptCaching(params),
+                this._usageMeta(context),
+                signal ? { signal } : undefined,
+              );
+              response.content?.forEach(onSearchBlock);
+            }
+          } catch (err) {
+            if (isAbortError(err)) return abortedResult();
+            if (err instanceof CreditExhaustedError) {
+              // Not even a short answer fits the credit left: stop here with the credit message (nothing was charged).
+              spendCapHit = true;
+              creditCapHit = true;
+              console.log(`  [credit guard] ${this.name}: the credit left cannot cover another model call`);
+              break;
+            }
+            throw err;
+          }
+          lastCallModel = response.model || model;
+          lastCallUsage = response.usage || null;
+          lastCallInput = measuredInputTokens(response.usage);
+          turnCostUsd += computeEventCost({ model, responseModel: response.model, usage: response.usage, markupRate: 0 }).providerCostUsd;
+          lastCallMessageCount = messages.length; // everything pushed after this is new input next round
+
+          if (response.usage) {
+            totalInputTokens += response.usage.input_tokens || 0;
+            totalOutputTokens += response.usage.output_tokens || 0;
+            onEvent({
+              type: 'usage',
+              input_tokens: totalInputTokens,
+              output_tokens: totalOutputTokens,
+              total_tokens: totalInputTokens + totalOutputTokens,
+            });
+          }
+
+          collectCitations(response.content, citations);
+
+          if (codeExecution) {
+            sandbox.id = response.container?.id || sandbox.id;
+            sandbox.pending = response.content?.some(isCodeCall) === true;
+            if (response.content?.some((b) => isCodeBlock(b) || isCodeCall(b) || /code_execution_tool_result$/.test(b?.type))) {
+              sandbox.startedAt ||= callStartedAt;
+              sandbox.endedAt = Date.now();
+            }
+            // Tables the code wrote become files the import tool can read in this turn.
+            for (const id of outputFileIds(response.content)) {
+              try {
+                const file = await sandbox.files.download(id);
+                if (file) attachmentTables.getStore()?.push(...await parseGeneratedTables(file.buffer, file.name));
+              } catch (err) {
+                console.warn(`  ⚠️ [${this.name}] could not read a sandbox file: ${err.message}`);
+              }
+            }
+          }
+
+          // A long search turn is handed back unfinished: send it as is and the model carries on.
+          if (response.stop_reason === 'pause_turn') {
+            messages.push({ role: 'assistant', content: response.content });
+            lastRawText = `${lastRawText}${joinTextBlocks(response.content)}`;
+            continue;
+          }
+
+          const hasToolUse = response.content?.some((block) => block?.type === 'tool_use');
+          if (response.stop_reason === 'max_tokens' && !hasToolUse) {
+            console.log(`  ⚠️ [${this.name}] stop_reason=max_tokens — continuing…`);
+            const replay = dropUnansweredSearches(response.content);
+            if (replay.length) {
+              messages.push({ role: 'assistant', content: replay });
+            }
+            const partial = joinTextBlocks(response.content);
+            if (partial) lastRawText = `${lastRawText}${partial}`;
+            messages.push({ role: 'user', content: TRUNCATED_CONTINUE_NOTE });
+            continue;
+          }
+
+          // A max_tokens response can still contain a complete tool_use block.
+          // Process it exactly like stop_reason=tool_use; sending a plain
+          // continuation message after an assistant tool_use violates Anthropic's
+          // required assistant-tool_use → user-tool_result sequence.
+          if (response.stop_reason === 'tool_use' || hasToolUse) {
+            const allToolUseBlocks = response.content.filter((b) => b.type === 'tool_use');
+            // Scheduled runs use the same sequential tool loop as chat: one
+            // tool call, one result, then Nova gets another turn. If the model
+            // emits a batch anyway, retain only the first tool_use block in the
+            // assistant message so no unpaired tool IDs enter the next request.
+            const toolUseBlocks = context._oneToolAtATime === true
+              ? allToolUseBlocks.slice(0, 1)
+              : allToolUseBlocks;
+            const assistantContent = context._oneToolAtATime === true
+              ? response.content.filter((block) => (
+                block?.type !== 'tool_use' || block === toolUseBlocks[0]
+              ))
+              : response.content;
+            messages.push({ role: 'assistant', content: assistantContent });
+
+            // Stop pressed while the model was answering: start no tool at all (parallel batches included).
+            if (isAborted()) return abortedResult();
+
+            const toolResults = [];
+            const normalizeInput = (b) => {
+              const raw = b.input || {};
+              return b.name?.startsWith('list_') ? normalizeListInput(raw) : raw;
+            };
+            // Code may call only the read tools opened to it.
+            const refused = (b) => isCodeCall(b) && !CODE_CALLABLE_TOOLS.has(b.name);
+            // Independent read-only calls in one model turn run concurrently.
+            // Text streamed before this tool round was narration, not the answer.
+            streamedAnswer = '';
+            const runParallel = context._oneToolAtATime !== true && !toolUseBlocks.some(refused) && canRunInParallel(toolUseBlocks);
+            if (runParallel) {
+              for (const b of toolUseBlocks) {
+                onEvent({ type: 'tool_use', id: b.id, tool: b.name, input: normalizeInput(b) });
+              }
+            }
+            const prefetched = runParallel
+              ? await runReadToolsInParallel(
+                toolUseBlocks,
+                normalizeInput,
+                { agent: this.name, userMessage: message },
+                (b, result, durationMs) => onEvent(toolResultEvent(b, result, durationMs)),
+              )
+              : null;
+            // After reading web pages or in a chat with attached files, writes need approval, so text in a
+            // page or a file cannot steer one. Everyday creates and updates are exempt (NO_APPROVAL_TOOLS).
+            const needsApproval = (b) =>
+              writeNeedsApproval({ toolName: b.name, blockId: b.id, context, searched, untrustedRead: untrustedWorkspacesRead });
+            for (const block of toolUseBlocks) {
+              // Stop between tool calls; one already in flight is allowed to finish.
+              if (isAborted()) return abortedResult();
+              console.log(`  🔧 [${this.name}] → ${block.name}`);
+              const originalInput = block.input || {};
+              const normalizedInput = block.name?.startsWith('list_')
+                ? normalizeListInput(originalInput)
+                : originalInput;
+              if (!prefetched) onEvent({ type: 'tool_use', id: block.id, tool: block.name, input: normalizedInput });
+              if (refused(block)) {
+                const denied = { success: false, error: 'Code cannot call this tool. Call it directly after the code finishes.' };
+                onEvent(toolResultEvent(block, denied, 0));
+                toolResults.push(buildToolResultBlock(block.id, denied));
+                continue;
+              }
+
+              // Same write already UI-approved this conversation — reuse result
+              // (prevents approve → "continue" → re-confirm loops / duplicate creates).
+              if (isWriteTool(block.name) && !usesAgentChatConfirm(block.name)) {
+                const recent = await getRecentConfirmedWrite(context._planRef || {});
+                const fp = fingerprintWriteInput(block.name, normalizedInput);
+                if (recent && recent.tool === block.name && recent.inputFingerprint === fp) {
+                  console.log(`  ♻️ [${this.name}] ${block.name} already confirmed — reusing result`);
+                  const cached = recent.result || {
+                    success: true,
+                    message: 'Write already executed after user approval; do not call again.',
+                  };
+                  toolsUsed.push({
+                    name: block.name,
+                    input: normalizedInput,
+                    success: cached.success !== false,
+                  });
+                  toolResultPayloads.push(cached);
+                  onEvent(toolResultEvent(block, cached, 0));
+                  toolResults.push(buildToolResultBlock(block.id, cached));
+                  continue;
+                }
+              }
+
+              if (needsApproval(block)) {
+                // Every write the model asked for in this reply is shown together, so one approval covers them all.
+                const actions = toolUseBlocks
+                  .slice(toolUseBlocks.indexOf(block))
+                  .filter((b) => isWriteTool(b.name))
+                  .map((b) => ({ tool: b.name, input: normalizeInput(b) }));
+                console.log(`  ⏸️ [${this.name}] ${actions.length} write(s) gated — awaiting confirmation`);
+                const confirmationId = await storePendingConfirm(
+                  context._planRef || {},
+                  {
+                    tool: block.name,
+                    input: normalizedInput,
+                    actions,
+                    agentKey: this.agentKey,
+                    userMessage: message,
+                  },
+                );
+                console.log(`  ⏸️ [${this.name}] confirmationId=${confirmationId || 'null'}`);
+                onEvent({
+                  type: 'confirmation_required',
+                  confirmationId,
                   tool: block.name,
                   input: normalizedInput,
                   actions,
-                  agentKey: this.agentKey,
+                });
+                return finish({
+                  rawText: lastRawText || '',
+                  needsConfirmation: true,
+                  confirmationId,
+                });
+              }
+
+              if (
+                block.name === 'send_sms'
+                && draftedSmsThisRun
+                && !isSmsChatConfirmMessage(message)
+                && context._scheduledDelivery !== true
+              ) {
+                console.log(`  ⏸️ [${this.name}] send_sms blocked — show draft and wait for chat confirm`);
+                const blocked = {
+                  success: false,
+                  error:
+                    'Do not call send_sms in the same turn as draft_sms. '
+                    + 'Show To/From/Body to the user and wait for their next message confirming.',
+                };
+                toolsUsed.push({ name: block.name, input: normalizedInput, success: false, error: blocked.error });
+                toolResultPayloads.push(blocked);
+                onEvent(toolResultEvent(block, blocked, 0));
+                toolResults.push(buildToolResultBlock(block.id, blocked));
+                continue;
+              }
+
+              const toolStart = Date.now();
+              const pre = prefetched?.get(block.id);
+              const result = pre
+                ? pre.result
+                : await executeMcpTool(block.name, normalizedInput, {
+                  agent: this.name,
                   userMessage: message,
-                },
-              );
-              console.log(`  ⏸️ [${this.name}] confirmationId=${confirmationId || 'null'}`);
-              onEvent({
-                type: 'confirmation_required',
-                confirmationId,
-                tool: block.name,
+                });
+              const toolDuration = pre ? pre.durationMs : Date.now() - toolStart;
+
+              if (isWorkspacesReadTool(block.name)) untrustedWorkspacesRead = true;
+
+              if (block.name === 'draft_sms' && result?.success !== false) {
+                draftedSmsThisRun = true;
+              }
+
+              toolsUsed.push({
+                name: block.name,
                 input: normalizedInput,
-                actions,
+                success: result.success,
+                ...(result.success === false && result.error
+                  ? { error: String(result.error).slice(0, 300) }
+                  : {}),
               });
-              return finish({
-                rawText: lastRawText || '',
-                needsConfirmation: true,
-                confirmationId,
-              });
+              toolResultPayloads.push(result);
+              if (!prefetched) onEvent(toolResultEvent(block, result, toolDuration));
+              if (context._rexRequestId) {
+                rex.toolCall(context._rexRequestId, block.name, toolDuration, result.success);
+              }
+
+              if (isShopifyAnalyticsTool(block.name) && result?.success !== false) holdLiveText = true;
+              // Code reads the whole result: it never enters the model's context, so it is not cut.
+              toolResults.push(isCodeCall(block)
+                ? { type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(result), ...(result.success === false ? { is_error: true } : {}) }
+                : buildToolResultBlock(block.id, modelFacingToolResult(block.name, result)));
             }
-
-            if (
-              block.name === 'send_sms'
-              && draftedSmsThisRun
-              && !isSmsChatConfirmMessage(message)
-              && context._scheduledDelivery !== true
-            ) {
-              console.log(`  ⏸️ [${this.name}] send_sms blocked — show draft and wait for chat confirm`);
-              const blocked = {
-                success: false,
-                error:
-                  'Do not call send_sms in the same turn as draft_sms. '
-                  + 'Show To/From/Body to the user and wait for their next message confirming.',
-              };
-              toolsUsed.push({ name: block.name, input: normalizedInput, success: false, error: blocked.error });
-              toolResultPayloads.push(blocked);
-              onEvent(toolResultEvent(block, blocked, 0));
-              toolResults.push(buildToolResultBlock(block.id, blocked));
-              continue;
-            }
-
-            const toolStart = Date.now();
-            const pre = prefetched?.get(block.id);
-            const result = pre
-              ? pre.result
-              : await executeMcpTool(block.name, normalizedInput, {
-                agent: this.name,
-                userMessage: message,
-              });
-            const toolDuration = pre ? pre.durationMs : Date.now() - toolStart;
-
-            if (isWorkspacesReadTool(block.name)) untrustedWorkspacesRead = true;
-
-            if (block.name === 'draft_sms' && result?.success !== false) {
-              draftedSmsThisRun = true;
-            }
-
-            toolsUsed.push({
-              name: block.name,
-              input: normalizedInput,
-              success: result.success,
-              ...(result.success === false && result.error
-                ? { error: String(result.error).slice(0, 300) }
-                : {}),
-            });
-            toolResultPayloads.push(result);
-            if (!prefetched) onEvent(toolResultEvent(block, result, toolDuration));
-            if (context._rexRequestId) {
-              rex.toolCall(context._rexRequestId, block.name, toolDuration, result.success);
-            }
-
-            if (isShopifyAnalyticsTool(block.name) && result?.success !== false) holdLiveText = true;
-            toolResults.push(buildToolResultBlock(block.id, modelFacingToolResult(block.name, result)));
+            if (isAborted()) return abortedResult();
+            messages.push({ role: 'user', content: toolResults });
+            continue;
           }
-          if (isAborted()) return abortedResult();
-          messages.push({ role: 'user', content: toolResults });
-          continue;
+
+          // Completed with text (or empty end_turn)
+          const sources = formatSources(citations);
+          if (sources && streamText && !holdLiveText) {
+            streamedAnswer += sources;
+            onEvent({ type: 'text', content: sources });
+          }
+          const rawText = `${joinTextBlocks(response.content)}${sources}`;
+          if (response.content?.length) {
+            messages.push({ role: 'assistant', content: response.content });
+          }
+          lastRawText = `${lastRawText}${rawText}` || lastRawText;
+          console.log(
+            `✅ [${this.name}] done (slice ${slice}/${maxSlices}, ${totalRounds} round(s), `
+            + `${toolsUsed.length} tool call(s), ${totalInputTokens + totalOutputTokens} tokens)`,
+          );
+          return finish({ rawText: lastRawText, continued: slice > 1 });
         }
 
-        // Completed with text (or empty end_turn)
-        const sources = formatSources(citations);
-        if (sources && streamText && !holdLiveText) {
-          streamedAnswer += sources;
-          onEvent({ type: 'text', content: sources });
-        }
-        const rawText = `${joinTextBlocks(response.content)}${sources}`;
-        if (response.content?.length) {
-          messages.push({ role: 'assistant', content: response.content });
-        }
-        lastRawText = `${lastRawText}${rawText}` || lastRawText;
-        console.log(
-          `✅ [${this.name}] done (slice ${slice}/${maxSlices}, ${totalRounds} round(s), `
-          + `${toolsUsed.length} tool call(s), ${totalInputTokens + totalOutputTokens} tokens)`,
-        );
-        return finish({ rawText: lastRawText, continued: slice > 1 });
+        if (spendCapHit) break;
+        // Slice tool budget exhausted — try another slice if we still have work signal
+        if (toolsUsed.length === 0) break;
+        console.log(`⚠️ [${this.name}] slice ${slice} hit max iterations (${maxIterPerSlice})`);
       }
 
-      if (spendCapHit) break;
-      // Slice tool budget exhausted — try another slice if we still have work signal
-      if (toolsUsed.length === 0) break;
-      console.log(`⚠️ [${this.name}] slice ${slice} hit max iterations (${maxIterPerSlice})`);
+      console.log(`⚠️ [${this.name}] continue budget exhausted (${maxSlices} slices)`);
+      const fallbackText = lastRawText
+        || (creditCapHit
+          ? 'Your Nova credits ran out while working on this, so I stopped here. Add credits and ask again to continue.'
+          : spendCapHit
+          ? 'This request used a lot of compute, so I paused to stay within the per-request limit. Say **continue** and I will resume from here.'
+          : 'I hit the tool budget mid-task. Say **continue** and I will resume from here without starting over.');
+      return finish({
+        rawText: fallbackText,
+        needsContinue: true,
+        continued: true,
+      });
+    } finally {
+      if (sandbox.startedAt) {
+        const seconds = ((sandbox.endedAt || Date.now()) - sandbox.startedAt) / 1000;
+        await recordCodeExecution(Math.max(seconds, 1), this._usageMeta(context), this._resolveModel(context), sandbox.id);
+      }
+      await sandbox.files?.release();
     }
-
-    console.log(`⚠️ [${this.name}] continue budget exhausted (${maxSlices} slices)`);
-    const fallbackText = lastRawText
-      || (creditCapHit
-        ? 'Your Nova credits ran out while working on this, so I stopped here. Add credits and ask again to continue.'
-        : spendCapHit
-        ? 'This request used a lot of compute, so I paused to stay within the per-request limit. Say **continue** and I will resume from here.'
-        : 'I hit the tool budget mid-task. Say **continue** and I will resume from here without starting over.');
-    return finish({
-      rawText: fallbackText,
-      needsContinue: true,
-      continued: true,
-    });
   }
 
   /**

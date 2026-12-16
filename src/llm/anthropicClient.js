@@ -6,12 +6,28 @@ import Anthropic from '@anthropic-ai/sdk';
 import { config } from '../config/index.js';
 import { recordUsageAsync } from '../analytics/recordUsage.js';
 import { fitCallToBudget, getCreditBudget, noteCallCost } from '../analytics/creditGuard.js';
+import { codeExecutionUsage, sandboxFiles } from './codeExecution.js';
 
 let client = new Anthropic({ apiKey: config.anthropic.apiKey });
 
 /** Tests only: replace the SDK client with a fake. */
 export function __setAnthropicClientForTests(fake) {
   client = fake;
+}
+
+/** Sandbox files for one chat turn (see codeExecution.js). */
+export const createSandboxFiles = () => sandboxFiles(client);
+
+/** Bill one turn's sandbox time to the company wallet. `id` keeps a retry from charging twice. */
+export async function recordCodeExecution(seconds, meta = {}, model = config.anthropic.model, id = '') {
+  const usage = codeExecutionUsage(seconds);
+  const recorded = recordUsageAsync(meta, usage, model, model, id ? { messageId: `sandbox:${id}` } : {});
+  const budget = getCreditBudget();
+  if (budget) {
+    noteCallCost(budget, { model, usage });
+    budget.pending.push(recorded);
+  }
+  await recorded;
 }
 
 /**
