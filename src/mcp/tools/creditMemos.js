@@ -92,6 +92,7 @@ export function registerCreditMemoTools() {
       title: 'Create Credit Memo',
       description: 'Create a credit memo header issued to a customer. This writes data: confirm customer, contact and amounts with the user first.',
       inputSchema: {
+        customer_name: z.string().optional().describe('Name shown in the on-screen preview. Not saved.'),
         custom_number: z.string().optional().describe('Custom credit memo number'),
         contact_id: z.number().describe('Contact ID'),
         customer_id: z.number().describe('Customer ID'),

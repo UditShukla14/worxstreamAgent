@@ -92,6 +92,7 @@ export function registerPurchaseOrderTools() {
       title: 'Create Purchase Order',
       description: 'Create a purchase order header for a vendor. This writes data: confirm vendor, dates and totals with the user first.',
       inputSchema: {
+        vendor_name: z.string().optional().describe('Name shown in the on-screen preview. Not saved.'),
         custom_number: z.string().optional().describe('Custom PO number'),
         contact_id: z.number().describe('Contact ID'),
         customer_id: z.number().describe('Customer ID'),

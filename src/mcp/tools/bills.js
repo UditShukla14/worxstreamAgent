@@ -91,6 +91,7 @@ export function registerBillTools() {
       title: 'Create Bill',
       description: 'Create a vendor bill header (money owed to a vendor). This writes data: confirm vendor, dates and totals with the user first.',
       inputSchema: {
+        vendor_name: z.string().optional().describe('Name shown in the on-screen preview. Not saved.'),
         custom_number: z.string().optional().describe('Custom bill number'),
         contact_id: z.number().describe('Contact ID'),
         customer_id: z.number().describe('Customer ID'),

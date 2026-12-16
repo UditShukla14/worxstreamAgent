@@ -31,6 +31,8 @@ import {
   withoutCodeCalls,
 } from '../../llm/codeExecution.js';
 import { attachmentTables, parseGeneratedTables } from './attachments.js';
+import { ASK_USER_TOOL_NAME, askUserTool, handleAskUser } from './askUser.js';
+import { DRAFT_TOOLS, createDraftPreviewEmitter, createOutcome, createdRecord, draftPreviewEvent } from './draftPreview.js';
 import { thinkingParamsFor, maxTokensWithThinking } from '../../llm/thinking.js';
 import { apiEffortFor, maxTokensForEffort } from './turnOptions.js';
 import { computeContextBudget, measuredInputTokens } from '../../utils/contextBudget.js';
@@ -108,8 +110,10 @@ async function runReadToolsInParallel(toolUseBlocks, getInput, execCtx, onDone =
 }
 
 /** SSE `tool_result` payload: id for pairing, timing, and a one-line summary (no raw data). */
-function toolResultEvent(block, result, durationMs) {
+function toolResultEvent(block, rawResult, durationMs) {
+  const result = createOutcome(block.name, rawResult);
   const ok = result?.success !== false;
+  const record = createdRecord(block.name, result);
   return {
     type: 'tool_result',
     id: block.id,
@@ -118,6 +122,7 @@ function toolResultEvent(block, result, durationMs) {
     duration_ms: Math.round(durationMs || 0),
     summary: summarizeToolResult(result),
     ...(ok ? {} : { error: String(result?.error || 'Failed').slice(0, 300) }),
+    ...(record ? { record } : {}),
   };
 }
 
@@ -362,7 +367,12 @@ export class BaseAgent {
   async runWithEvents(message, context = {}, onEvent = () => {}) {
     const webSearch = context._webSearch === true;
     const codeExecution = context._codeExecution === true && modelSupportsCodeExecution(this._resolveModel(context));
-    const baseTools = webSearch ? [...this.getTools(), webSearchTool()] : this.getTools();
+    const canAskUser = context._canAskUser === true;
+    const baseTools = [
+      ...this.getTools(),
+      ...(webSearch ? [webSearchTool()] : []),
+      ...(canAskUser ? [askUserTool()] : []),
+    ];
     const tools = codeExecution ? withCodeExecution(baseTools) : baseTools;
     // One sandbox per turn: its files are deleted and its time is billed when the turn ends, however it ends.
     const sandbox = { files: codeExecution ? createSandboxFiles() : null, id: '', startedAt: 0, endedAt: 0, pending: false };
@@ -566,6 +576,7 @@ export class BaseAgent {
           };
 
           let response;
+          let invalidInputIds; // streamed calls only
           const callStartedAt = Date.now();
           try {
             if (streamText) {
@@ -591,7 +602,7 @@ export class BaseAgent {
                 }
               };
               try {
-                ({ message: response } = await streamMessage(
+                ({ message: response, invalidInputIds } = await streamMessage(
                   withPromptCaching(params),
                   this._usageMeta(context),
                   (delta, blockIndex) => {
@@ -618,6 +629,7 @@ export class BaseAgent {
                     if (block?.type === 'server_tool_use' || block?.type === 'web_search_tool_result') flushBuf.flush();
                     onSearchBlock(block);
                   },
+                  createDraftPreviewEmitter(onEvent),
                 ));
               } finally {
                 endThinking();
@@ -709,8 +721,10 @@ export class BaseAgent {
             // tool call, one result, then Nova gets another turn. If the model
             // emits a batch anyway, retain only the first tool_use block in the
             // assistant message so no unpaired tool IDs enter the next request.
+            // A question goes before the rest of the batch, so it is the one kept.
             const toolUseBlocks = context._oneToolAtATime === true
-              ? allToolUseBlocks.slice(0, 1)
+              ? [(canAskUser && allToolUseBlocks.find((b) => b.name === ASK_USER_TOOL_NAME)) || allToolUseBlocks[0]]
+                .filter(Boolean)
               : allToolUseBlocks;
             const assistantContent = context._oneToolAtATime === true
               ? response.content.filter((block) => (
@@ -721,6 +735,20 @@ export class BaseAgent {
 
             // Stop pressed while the model was answering: start no tool at all (parallel batches included).
             if (isAborted()) return abortedResult();
+
+            // ask_user ends the turn: the answer is the user's next message.
+            const asked = canAskUser ? handleAskUser(toolUseBlocks) : null;
+            if (asked) {
+              messages.push({ role: 'user', content: asked.toolResults });
+              if (!asked.questions) continue; // bad input: the model gets another turn
+              messages.push({ role: 'assistant', content: [{ type: 'text', text: asked.text }] });
+              onEvent({ type: 'question', questions: asked.questions });
+              return finish({
+                rawText: [`${lastRawText}${joinTextBlocks(response.content)}`, asked.text].filter(Boolean).join('\n\n'),
+                needsInput: true,
+                questions: asked.questions,
+              });
+            }
 
             const toolResults = [];
             const normalizeInput = (b) => {
@@ -748,6 +776,14 @@ export class BaseAgent {
               : null;
             // After reading web pages or in a chat with attached files, writes need approval, so text in a
             // page or a file cannot steer one. Everyday creates and updates are exempt (NO_APPROVAL_TOOLS).
+            // A create tool's input is not validated by the API. A reply cut at max_tokens leaves the last
+            // call with only part of its document, and broken JSON is parsed into something else than the
+            // model wrote. Neither may be saved. Returns why the call is refused, or null.
+            const unsafeInput = (b) => {
+              if (!DRAFT_TOOLS.has(b.name)) return null;
+              if (response.stop_reason === 'max_tokens' && b === response.content.at(-1)) return 'The input was cut off (max_tokens)';
+              return invalidInputIds?.has(b.id) ? 'The input was not valid JSON' : null;
+            };
             const needsApproval = (b) =>
               writeNeedsApproval({ toolName: b.name, blockId: b.id, context, searched, untrustedRead: untrustedWorkspacesRead });
             for (const block of toolUseBlocks) {
@@ -758,9 +794,18 @@ export class BaseAgent {
               const normalizedInput = block.name?.startsWith('list_')
                 ? normalizeListInput(originalInput)
                 : originalInput;
+              // The throttle can drop the last partial, so the preview gets the complete input here.
+              const unsafe = unsafeInput(block);
+              if (DRAFT_TOOLS.has(block.name) && !unsafe) onEvent(draftPreviewEvent(block, normalizedInput));
               if (!prefetched) onEvent({ type: 'tool_use', id: block.id, tool: block.name, input: normalizedInput });
               if (refused(block)) {
                 const denied = { success: false, error: 'Code cannot call this tool. Call it directly after the code finishes.' };
+                onEvent(toolResultEvent(block, denied, 0));
+                toolResults.push(buildToolResultBlock(block.id, denied));
+                continue;
+              }
+              if (unsafe) {
+                const denied = { success: false, error: `${unsafe}, so nothing was created. Send the call again in full.` };
                 onEvent(toolResultEvent(block, denied, 0));
                 toolResults.push(buildToolResultBlock(block.id, denied));
                 continue;
@@ -793,7 +838,7 @@ export class BaseAgent {
                 // Every write the model asked for in this reply is shown together, so one approval covers them all.
                 const actions = toolUseBlocks
                   .slice(toolUseBlocks.indexOf(block))
-                  .filter((b) => isWriteTool(b.name))
+                  .filter((b) => isWriteTool(b.name) && !unsafeInput(b))
                   .map((b) => ({ tool: b.name, input: normalizeInput(b) }));
                 console.log(`  ⏸️ [${this.name}] ${actions.length} write(s) gated — awaiting confirmation`);
                 const confirmationId = await storePendingConfirm(

@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { normalizeToolCapabilities } from './toolCapabilities.js';
 import { afterToolCall, beforeToolCall, onToolError } from './toolPolicyPipeline.js';
 import { isPublicMcpTool, registerCoworkerMcpSurface } from '../nova/mcpSurface.js';
+import { DRAFT_TOOLS } from '../nova/agents/draftPreview.js';
 
 // Tool registry - tracks all registered tools
 const toolRegistry = new Map();
@@ -79,6 +80,9 @@ export function createMcpServer() {
   return server;
 }
 
+/** A create tool's input streams as it is written, so the chat can preview the document. */
+const eagerInput = (name) => (DRAFT_TOOLS.has(name) ? { eager_input_streaming: true } : {});
+
 /**
  * Get all registered tools for Anthropic API
  * @param {string[]|null} filterToolNames - Optional array of tool names to filter. If null, returns all tools.
@@ -97,6 +101,7 @@ export function getAnthropicTools(filterToolNames = null) {
       name,
       description: tool.description || tool.title || name,
       input_schema: getAnthropicInputSchema(tool),
+      ...eagerInput(name),
     });
   }
   
@@ -118,6 +123,7 @@ export function getAnthropicToolsForToolSearch(filterToolNames = null) {
       description: tool.description || tool.title || name,
       input_schema: getAnthropicInputSchema(tool),
       defer_loading: true,
+      ...eagerInput(name),
     });
   }
   return [TOOL_SEARCH_BM25, ...deferredTools];

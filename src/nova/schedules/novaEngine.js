@@ -174,6 +174,9 @@ export async function runNovaScheduleTurn({
     return needsInputResult(conversationId, result, result.clarification?.question
       || 'Nova needs you to clarify something before it can finish this scheduled task.');
   }
+  if (result?.type === 'question') {
+    return needsInputResult(conversationId, result, result.question);
+  }
   if (result?.type === 'plan_clarify') {
     return needsInputResult(conversationId, result, String(result.response || result.formattedText || '').trim()
       || 'Nova needs you to confirm its plan before it can finish this scheduled task.');

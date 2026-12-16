@@ -76,6 +76,7 @@ import {
   storeRecentConfirmedWrite,
   BATCH_APPROVAL_PROMPT,
 } from './pendingConfirm.js';
+import { createOutcome } from './draftPreview.js';
 import UserPreferences from '../models/UserPreferences.js';
 import {
   appendConversationTurn,
@@ -764,6 +765,7 @@ export async function runCoworkerTurn({
       {
         _rexRequestId: requestId,
         _conversationContext: orchContextPrompt,
+        _canAskUser: true,
         _scheduledDelivery: options.scheduledDelivery === true,
         _oneToolAtATime: options.oneToolAtATime === true,
         // A scheduled run may pin its own model for the main agent loop (chat leaves this unset).
@@ -947,7 +949,7 @@ export async function runCoworkerTurn({
         status: 'waiting_continue',
         goal: prevTask.goal || null,
       });
-    } else if (executionPlan?.mode === 'execute' || resumingContinue) {
+    } else if (!result.needsInput && (executionPlan?.mode === 'execute' || resumingContinue)) {
       const latest = await getContext(ctxRef);
       await saveContext(ctxRef, {
         ...latest,
@@ -968,11 +970,17 @@ export async function runCoworkerTurn({
       toolsUsed: allToolsUsed.map((t) => t.name),
       ...(executionPlan ? { plan: executionPlan } : {}),
       ...(result.needsContinue ? { waiting_continue: true } : {}),
+      ...(result.needsInput ? { question: true } : {}),
     });
 
     return {
       conversation_id: convId,
-      type: 'orchestrator',
+      ...(result.needsInput
+        ? {
+          type: 'question',
+          question: result.rawText,
+        }
+        : { type: 'orchestrator' }),
       response: combinedRawText,
       formattedText: formattedForUi || combinedRawText,
       plan: executionPlan || undefined,
@@ -1378,10 +1386,10 @@ export async function runConfirmAction({
   // One at a time, in the order the model asked; a failure does not stop the others.
   const results = [];
   for (const action of actions) {
-    const result = await executeMcpTool(action.tool, action.input, {
+    const result = createOutcome(action.tool, await executeMcpTool(action.tool, action.input, {
       agent: pending.agentKey,
       userMessage: pending.userMessage,
-    });
+    }));
     results.push({ ...action, result });
 
     // Cache only successful writes so a failed attempt can be retried after fix.

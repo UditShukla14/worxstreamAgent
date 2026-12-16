@@ -544,6 +544,7 @@ export function registerWorkspacesTools() {
       op: z.enum(FILTER_OPS),
       value: z.union([z.string(), z.number(), z.boolean()]).optional().describe('For select/status columns give the option label. Dates: YYYY-MM-DD.'),
     })).optional().describe('Replaces the filters of the view'),
+    filterJoin: z.enum(['and', 'or']).optional().describe('How the filters combine: "and" (default) shows rows that match all filters, "or" shows rows that match at least one. One choice for the whole view; you cannot mix AND and OR.'),
     sorts: z.array(z.object({ column: z.string(), dir: z.enum(['asc', 'desc']) })).optional().describe('Replaces the sorts of the view'),
     hiddenColumns: z.array(z.string()).optional().describe('Column names or ids to hide (replaces the list)'),
     groupBy: z.string().optional().describe('Select or status column to group by (board view)'),
@@ -583,6 +584,7 @@ export function registerWorkspacesTools() {
         return { columnId: col.id, op: f.op, ...(value !== undefined ? { value } : {}) };
       });
     }
+    if (spec.filterJoin !== undefined) view.filterJoin = spec.filterJoin;
     if (spec.sorts) view.sorts = spec.sorts.map((s) => ({ columnId: findColumn(columns, s.column).id, dir: s.dir }));
     if (spec.hiddenColumns) view.hiddenColumns = spec.hiddenColumns.map((h) => findColumn(columns, h).id);
     if (spec.groupBy) view.groupBy = findColumn(columns, spec.groupBy).id;
@@ -684,7 +686,7 @@ export function registerWorkspacesTools() {
     'workspaces_create_view',
     {
       title: 'Create Workspaces View',
-      description: `${PREFIX}Add a view (table, board, calendar or gallery) to an EXISTING database, with optional filters, sorts, hidden columns, groupBy and dateColumn. Example: a table view "Products" filtered by Row Type is Product.${MODULE_NOTE}`,
+      description: `${PREFIX}Add a view (table, board, calendar or gallery) to an EXISTING database, with optional filters (joined with AND or OR), sorts, hidden columns, groupBy and dateColumn. Example: a table view "Products" filtered by Row Type is Product.${MODULE_NOTE}`,
       inputSchema: {
         databaseId: z.string().describe('Database id'),
         name: z.string().describe('View name'),
@@ -709,7 +711,7 @@ export function registerWorkspacesTools() {
     'workspaces_update_view',
     {
       title: 'Update Workspaces View',
-      description: `${PREFIX}Change a view of an existing database: rename it, change its type, or replace its filters, sorts, hidden columns, groupBy or dateColumn. Fields that you do not send stay as they are. You cannot delete views.${MODULE_NOTE}`,
+      description: `${PREFIX}Change a view of an existing database: rename it, change its type, switch its filters between AND and OR, or replace its filters, sorts, hidden columns, groupBy or dateColumn. Fields that you do not send stay as they are. You cannot delete views.${MODULE_NOTE}`,
       inputSchema: {
         databaseId: z.string().describe('Database id'),
         view: z.string().describe('View name or id'),

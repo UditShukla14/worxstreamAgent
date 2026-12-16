@@ -144,6 +144,7 @@ export function registerEstimateTools() {
       title: 'Create Estimate',
       description: 'Create an estimate as a Draft, prepared by the logged-in user, with its lines. Needs the customer, its billing and shipping address ids, issue date and at least one line (title, qty, sales_price). Totals are computed from the lines. Create it as soon as these are known.',
       inputSchema: {
+        customer_name: z.string().optional().describe('Name shown in the on-screen preview. Not saved.'),
         custom_number: z.string().optional().describe('Custom estimate number'),
         customer_id: z.number().describe('Customer ID (300-series master id)'),
         contact_id: z.number().optional().describe('Customer contact ID, when the customer has one'),

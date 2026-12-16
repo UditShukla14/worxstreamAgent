@@ -40,7 +40,7 @@ const { httpClient } = await import('../../src/services/httpClient.js');
 const { runWithRequestContext } = await import('../../src/request/requestContext.js');
 const { initializeAgentInstances, getAgentInstance } = await import('../../src/nova/agents/router.js');
 const { runConfirmAction } = await import('../../src/nova/agents/coworkerPipeline.js');
-const { getPendingConfirm } = await import('../../src/nova/agents/pendingConfirm.js');
+const { getPendingConfirm, storePendingConfirm } = await import('../../src/nova/agents/pendingConfirm.js');
 
 const writes = [];
 httpClient.request = async (request) => {
@@ -97,5 +97,23 @@ describe('approve all', () => {
       assert.equal(outcome.results.length, 2);
       assert.equal(writes.length, 2);
     });
+  });
+
+  it('reports an approved create the backend rejected with 200 as failed', async () => {
+    const api = httpClient.request;
+    httpClient.request = async () => ({ data: { success: false, message: 'Customer is inactive' } });
+    const rejected = { ...ref, conversation_id: 'rejected-create' };
+    try {
+      await runWithRequestContext({ companyId: '7', userId: '9', apiToken: 'user-jwt', userToken: 'user-jwt' }, async () => {
+        const input = { customer_id: 5, items: [{ title: 'x', qty: 1, sales_price: 2 }] };
+        const confirmationId = await storePendingConfirm(rejected, { tool: 'create_estimate', input, agentKey: 'nova' });
+        const outcome = await runConfirmAction({ ...rejected, confirmationId, approved: true });
+        assert.deepEqual([outcome.success, outcome.error], [false, 'Customer is inactive']);
+        assert.deepEqual([outcome.results[0].success, outcome.results[0].result.error], [false, 'Customer is inactive']);
+        assert.equal(outcome.result.success, false);
+      });
+    } finally {
+      httpClient.request = api;
+    }
   });
 });

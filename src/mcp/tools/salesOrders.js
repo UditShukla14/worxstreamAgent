@@ -110,6 +110,7 @@ export function registerSalesOrderTools() {
       title: 'Create Sales Order',
       description: 'Create a sales order header with totals. This writes data: confirm customer, contact, issue date and totals with the user first. Line items are not added by this tool.',
       inputSchema: {
+        customer_name: z.string().optional().describe('Name shown in the on-screen preview. Not saved.'),
         custom_number: z.string().optional().describe('Custom sales order number'),
         contact_id: z.number().describe('Contact ID'),
         customer_id: z.number().describe('Customer ID'),
